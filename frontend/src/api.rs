@@ -17,8 +17,8 @@ use voices_shared::{
 };
 use web_sys::FormData;
 
-pub const API_BASE: &str = "http://localhost:8080/api/v1";
-pub const WS_BASE: &str = "ws://localhost:8080/ws";
+pub const API_BASE: &str = "https://voices-jhph.onrender.com/api/v1";
+pub const WS_BASE: &str = "wss://voices-jhph.onrender.com/ws";
 
 pub fn resolve_media_url(path: &str) -> String {
     if path.starts_with("http://") || path.starts_with("https://") || path.starts_with("data:") {
