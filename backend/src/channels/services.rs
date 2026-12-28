@@ -212,6 +212,12 @@ pub async fn update_channel(
         .filter(|n| !n.is_empty())
         .unwrap_or(current_name);
 
+    if next_name.chars().count() > 24 {
+        return Err(AppError::BadRequest(
+            "Oda adı en fazla 24 karakter olabilir".into(),
+        ));
+    }
+
     if let Some(topic) = req.topic {
         sqlx::query("UPDATE channels SET name = $1, topic = $2 WHERE id = $3")
             .bind(&next_name)

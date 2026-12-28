@@ -283,7 +283,44 @@ pub async fn create_channel(
         ));
     }
 
-    let name = req.name.trim().to_lowercase().replace(' ', "-");
+    let raw_name = req.name.trim();
+    let base_name = if raw_name.is_empty() {
+        match req.channel_type {
+            voices_shared::ChannelType::Text => "sohbet".to_string(),
+            voices_shared::ChannelType::Voice => "Sesli Sohbet".to_string(),
+        }
+    } else {
+        if raw_name.chars().count() > 24 {
+            return Err(AppError::BadRequest(
+                "Oda adı en fazla 24 karakter olabilir".into(),
+            ));
+        }
+        raw_name.to_string()
+    };
+
+    let existing_names: Vec<String> = sqlx::query_scalar(
+        "SELECT LOWER(name) FROM channels WHERE group_id = $1",
+    )
+    .bind(group_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut name = base_name.clone();
+    if existing_names.contains(&name.to_lowercase()) {
+        let mut idx = 2u32;
+        loop {
+            let suffix = format!(" ({idx})");
+            let max_base_chars = 24usize.saturating_sub(suffix.chars().count());
+            let trimmed_base: String = base_name.chars().take(max_base_chars).collect();
+            let candidate = format!("{trimmed_base}{suffix}");
+            if !existing_names.contains(&candidate.to_lowercase()) {
+                name = candidate;
+                break;
+            }
+            idx += 1;
+        }
+    }
+
     let topic = req.topic.unwrap_or_default().trim().to_string();
     let channel_id = repositories::insert_channel(
         &state.db,

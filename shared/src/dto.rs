@@ -284,7 +284,7 @@ pub struct TransferOwnershipRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct CreateChannelRequest {
-    #[validate(length(min = 1, max = 64))]
+    #[validate(length(max = 24))]
     pub name: String,
     #[validate(length(max = 256))]
     pub topic: Option<String>,
@@ -294,7 +294,7 @@ pub struct CreateChannelRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct UpdateChannelRequest {
-    #[validate(length(min = 1, max = 64))]
+    #[validate(length(min = 1, max = 24))]
     pub name: Option<String>,
     #[validate(length(max = 256))]
     pub topic: Option<String>,

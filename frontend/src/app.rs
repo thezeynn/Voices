@@ -846,6 +846,10 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         rename_error.set(Some("Oda adı boş olamaz".into()));
                         return;
                     }
+                    if next_name.chars().count() > 24 {
+                        rename_error.set(Some("Oda adı en fazla 24 karakter olabilir".into()));
+                        return;
+                    }
                     spawn_local(async move {
                         match api::update_channel(chid, UpdateChannelRequest { name: Some(next_name), topic: None }).await {
                             Ok(updated) => {
@@ -876,9 +880,13 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             {move || rename_error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
                             <input
                                 class="input"
+                                maxlength="24"
                                 prop:value=move || rename_input.get()
                                 on:input=move |ev| rename_input.set(event_target_value(&ev))
                             />
+                            <div style="font-size:11px; color:var(--text-secondary); text-align:right;">
+                                {move || format!("{}/24 karakter", rename_input.get().chars().count())}
+                            </div>
                             <div style="display:flex; justify-content:flex-end; gap:8px;">
                                 <button type="button" class="btn btn-surface btn-sm" on:click=move |_| rename_channel.set(None)>"İptal"</button>
                                 <button type="submit" class="btn btn-primary btn-sm">"Kaydet"</button>

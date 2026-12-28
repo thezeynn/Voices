@@ -154,9 +154,9 @@ pub async fn create_group_tx(
         }
     }
 
-    // Create default #genel text channel and Sesli Sohbet voice channel
+    // Create default #sohbet text channel and Sesli Sohbet voice channel
     sqlx::query(
-        "INSERT INTO channels (group_id, name, topic, channel_type, position) VALUES ($1, 'genel', 'Genel sohbet', 'text', 0), ($1, 'sesli-sohbet', 'Sesli sohbet', 'voice', 1)",
+        "INSERT INTO channels (group_id, name, topic, channel_type, position) VALUES ($1, 'sohbet', 'Genel sohbet', 'text', 0), ($1, 'Sesli Sohbet', 'Sesli sohbet', 'voice', 1)",
     )
     .bind(group_id)
     .execute(&mut *tx)

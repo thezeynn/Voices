@@ -192,7 +192,7 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
             <div class="card">
                 <h3 style="margin-bottom:10px;">"Kanal Oluştur"</h3>
                 <div style="display:flex; gap:8px;">
-                    <input class="input" placeholder="kanal-adi" prop:value=move || chan_name.get()
+                    <input class="input" maxlength="24" placeholder="Oda adı (boşsa varsayılan)" prop:value=move || chan_name.get()
                         on:input=move |ev| chan_name.set(event_target_value(&ev)) />
                     <select class="select" style="max-width:140px;" on:change=move |ev| chan_type.set(event_target_value(&ev))>
                         <option value="text">"Metin"</option>
@@ -232,6 +232,7 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
                                 <input
                                     class="input"
                                     style="flex:1;"
+                                    maxlength="24"
                                     disabled=!can_manage
                                     prop:value=move || name_sig.get()
                                     on:input=move |ev| name_sig.set(event_target_value(&ev))
