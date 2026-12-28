@@ -452,6 +452,14 @@ pub fn join_voice_channel(
                 let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
                 cb.forget();
 
+                let q_cb = Closure::<dyn FnMut(String)>::new(move |label: String| {
+                    if store.active_voice_channel.get_untracked() == Some(channel_id) {
+                        store.voice_status.set(format!("Bağlandı · {label}"));
+                    }
+                });
+                voice_bridge::setConnectionQualityListener(q_cb.as_ref().unchecked_ref());
+                q_cb.forget();
+
                 match voice_bridge::join(
                     &res.livekit_url,
                     &res.token,
@@ -533,6 +541,28 @@ struct AudioPrefsState {
     ptt_key: String,
     noise_suppression: bool,
     input_device_id: String,
+    #[serde(default)]
+    output_device_id: String,
+    #[serde(default = "default_audio_quality")]
+    audio_quality: String,
+    #[serde(default = "default_volume_pct")]
+    mic_volume: i32,
+    #[serde(default = "default_volume_pct")]
+    master_volume: i32,
+    #[serde(default = "default_noise_gate")]
+    noise_gate_threshold: i32,
+}
+
+fn default_audio_quality() -> String {
+    "high".into()
+}
+
+fn default_volume_pct() -> i32 {
+    100
+}
+
+fn default_noise_gate() -> i32 {
+    22
 }
 
 impl Default for AudioPrefsState {
@@ -542,6 +572,11 @@ impl Default for AudioPrefsState {
             ptt_key: "Space".into(),
             noise_suppression: true,
             input_device_id: String::new(),
+            output_device_id: String::new(),
+            audio_quality: "high".into(),
+            mic_volume: 100,
+            master_volume: 100,
+            noise_gate_threshold: 22,
         }
     }
 }
@@ -557,7 +592,33 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
     let ptt_key = RwSignal::new(initial_prefs.ptt_key);
     let noise_suppression = RwSignal::new(initial_prefs.noise_suppression);
     let input_device_id = RwSignal::new(initial_prefs.input_device_id);
+    let output_device_id = RwSignal::new(initial_prefs.output_device_id);
+    let audio_quality = RwSignal::new(initial_prefs.audio_quality);
+    let mic_volume = RwSignal::new(initial_prefs.mic_volume);
+    let master_volume = RwSignal::new(initial_prefs.master_volume);
+    let noise_gate_threshold = RwSignal::new(initial_prefs.noise_gate_threshold);
     let audio_inputs = RwSignal::new(Vec::<AudioDeviceItem>::new());
+    let audio_outputs = RwSignal::new(Vec::<AudioDeviceItem>::new());
+    let mic_testing = RwSignal::new(false);
+    let mic_level = RwSignal::new(0_u32);
+
+    on_cleanup(move || {
+        voice_bridge::stopMicTest();
+    });
+
+    let save_all_prefs = move || {
+        voice_bridge::setAudioPrefs(
+            ptt_enabled.get_untracked(),
+            &ptt_key.get_untracked(),
+            noise_suppression.get_untracked(),
+            &input_device_id.get_untracked(),
+            &output_device_id.get_untracked(),
+            &audio_quality.get_untracked(),
+            mic_volume.get_untracked() as f64,
+            master_volume.get_untracked() as f64,
+            noise_gate_threshold.get_untracked() as f64,
+        );
+    };
 
     let refresh_devices = move || {
         spawn_local(async move {
@@ -565,6 +626,13 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                 if let Some(json) = val.as_string() {
                     if let Ok(list) = serde_json::from_str::<Vec<AudioDeviceItem>>(&json) {
                         audio_inputs.set(list);
+                    }
+                }
+            }
+            if let Ok(val) = voice_bridge::listAudioOutputs().await {
+                if let Some(json) = val.as_string() {
+                    if let Ok(list) = serde_json::from_str::<Vec<AudioDeviceItem>>(&json) {
+                        audio_outputs.set(list);
                     }
                 }
             }
@@ -722,12 +790,7 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                 let next = !ptt_enabled.get();
                                 ptt_enabled.set(next);
                                 let key = ptt_key.get_untracked();
-                                voice_bridge::setAudioPrefs(
-                                    next,
-                                    &key,
-                                    noise_suppression.get_untracked(),
-                                    &input_device_id.get_untracked(),
-                                );
+                                save_all_prefs();
                                 register_ptt_callback(next, key);
                                 if store.active_voice_channel.get_untracked() == Some(channel_id) {
                                     store.voice_muted.set(next);
@@ -761,12 +824,7 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                             on:change=move |ev| {
                                 let val = event_target_value(&ev);
                                 ptt_key.set(val.clone());
-                                voice_bridge::setAudioPrefs(
-                                    ptt_enabled.get_untracked(),
-                                    &val,
-                                    noise_suppression.get_untracked(),
-                                    &input_device_id.get_untracked(),
-                                );
+                                save_all_prefs();
                                 register_ptt_callback(ptt_enabled.get_untracked(), val);
                             }
                         >
@@ -790,12 +848,7 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                             on:change=move |ev| {
                                 let val = event_target_value(&ev);
                                 input_device_id.set(val.clone());
-                                voice_bridge::setAudioPrefs(
-                                    ptt_enabled.get_untracked(),
-                                    &ptt_key.get_untracked(),
-                                    noise_suppression.get_untracked(),
-                                    &val,
-                                );
+                                save_all_prefs();
                                 spawn_local(async move {
                                     let _ = voice_bridge::setInputDevice(&val).await;
                                 });
@@ -812,6 +865,52 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                     </div>
 
                     <div>
+                        <label style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            "Hoparlör / Kulaklık"
+                        </label>
+                        <select
+                            class="input"
+                            style="width:100%; padding:6px 8px;"
+                            prop:value=move || output_device_id.get()
+                            on:change=move |ev| {
+                                let val = event_target_value(&ev);
+                                output_device_id.set(val.clone());
+                                save_all_prefs();
+                                spawn_local(async move {
+                                    let _ = voice_bridge::setOutputDevice(&val).await;
+                                });
+                            }
+                        >
+                            <option value="">"Varsayılan Çıkış"</option>
+                            {move || audio_outputs.get().into_iter().map(|d| {
+                                let id = d.device_id.clone();
+                                view! {
+                                    <option value=id>{d.label}</option>
+                                }
+                            }).collect_view()}
+                        </select>
+                    </div>
+
+                    <div>
+                        <label style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            "Ses Kalitesi"
+                        </label>
+                        <select
+                            class="input"
+                            style="width:100%; padding:6px 8px;"
+                            prop:value=move || audio_quality.get()
+                            on:change=move |ev| {
+                                let val = event_target_value(&ev);
+                                audio_quality.set(val);
+                                save_all_prefs();
+                            }
+                        >
+                            <option value="high">"Yüksek (64 kbps + RED)"</option>
+                            <option value="speech">"Standart (32 kbps + RED)"</option>
+                        </select>
+                    </div>
+
+                    <div>
                         <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; padding:6px 0;">
                             <input
                                 type="checkbox"
@@ -819,18 +918,116 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                 on:change=move |ev| {
                                     let checked = event_target_checked(&ev);
                                     noise_suppression.set(checked);
-                                    voice_bridge::setAudioPrefs(
-                                        ptt_enabled.get_untracked(),
-                                        &ptt_key.get_untracked(),
-                                        checked,
-                                        &input_device_id.get_untracked(),
-                                    );
+                                    save_all_prefs();
                                 }
                             />
                             "Gürültü Engelleme"
                         </label>
                     </div>
                 </div>
+
+                <div style="margin-top:12px; display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px;">
+                    <div>
+                        <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            <span>"Mikrofon Sesi"</span>
+                            <span>{move || format!("{}%", mic_volume.get())}</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="200"
+                            style="width:100%;"
+                            prop:value=move || mic_volume.get().to_string()
+                            on:input=move |ev| {
+                                if let Ok(v) = event_target_value(&ev).parse::<i32>() {
+                                    mic_volume.set(v);
+                                    voice_bridge::setMicVolume(v as f64);
+                                }
+                            }
+                        />
+                    </div>
+
+                    <div>
+                        <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            <span>"Kulaklık / Çıkış Sesi"</span>
+                            <span>{move || format!("{}%", master_volume.get())}</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="200"
+                            style="width:100%;"
+                            prop:value=move || master_volume.get().to_string()
+                            on:input=move |ev| {
+                                if let Ok(v) = event_target_value(&ev).parse::<i32>() {
+                                    master_volume.set(v);
+                                    voice_bridge::setMasterVolume(v as f64);
+                                }
+                            }
+                        />
+                    </div>
+
+                    <div>
+                        <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            <span>"Gürültü Kapısı (Klavye / Uğultu)"</span>
+                            <span>{move || if noise_gate_threshold.get() == 0 { "Kapalı".into() } else { format!("{}%", noise_gate_threshold.get()) }}</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="75"
+                            style="width:100%;"
+                            prop:value=move || noise_gate_threshold.get().to_string()
+                            on:input=move |ev| {
+                                if let Ok(v) = event_target_value(&ev).parse::<i32>() {
+                                    noise_gate_threshold.set(v);
+                                    voice_bridge::setNoiseGate(v as f64);
+                                }
+                            }
+                        />
+                    </div>
+                </div>
+
+                <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border); display:flex; align-items:center; gap:12px;">
+                    <button
+                        class=move || if mic_testing.get() { "btn btn-danger btn-sm" } else { "btn btn-surface btn-sm" }
+                        on:click=move |_| {
+                            if mic_testing.get() {
+                                voice_bridge::stopMicTest();
+                                mic_testing.set(false);
+                                mic_level.set(0);
+                            } else {
+                                let cb = Closure::<dyn FnMut(u32)>::new(move |pct: u32| {
+                                    mic_level.set(pct);
+                                });
+                                let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+                                cb.forget();
+                                mic_testing.set(true);
+                                spawn_local(async move {
+                                    if voice_bridge::startMicTest(&cb_fn).await.is_err() {
+                                        mic_testing.set(false);
+                                        mic_level.set(0);
+                                        error.set(Some("Mikrofon testi başlatılamadı (mikrofon izni gerekebilir).".into()));
+                                    }
+                                });
+                            }
+                        }
+                    >
+                        {move || if mic_testing.get() { "Testi Durdur" } else { "Mikrofonu Test Et" }}
+                    </button>
+                    <div style="flex:1; height:8px; background:var(--bg-surface); border-radius:999px; overflow:hidden; border:1px solid var(--border);">
+                        <div
+                            style=move || format!(
+                                "height:100%; width:{}%; background:var(--success); transition:width 0.06s linear;",
+                                mic_level.get()
+                            )
+                        ></div>
+                    </div>
+                    <span style="font-size:11px; color:var(--text-secondary); min-width:34px; text-align:right;">
+                        {move || format!("{}%", mic_level.get())}
+                    </span>
+                </div>
+
                 {move || ptt_enabled.get().then(|| view! {
                     <div style="margin-top:8px; font-size:12px; color:var(--text-secondary);">
                         {format!("Bas-Konuş aktif: konuşmak için [{}] tuşuna basılı tutun.", ptt_key.get())}

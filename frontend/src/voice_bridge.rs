@@ -52,11 +52,26 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
     pub fn getUserVolume(user_id: &str) -> f64;
 
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setMicVolume(volume_pct: f64);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setMasterVolume(volume_pct: f64);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setNoiseGate(threshold_pct: f64);
+
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
     pub async fn listAudioInputs() -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn listAudioOutputs() -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
     pub async fn setInputDevice(device_id: &str) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn setOutputDevice(device_id: &str) -> Result<(), JsValue>;
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
     pub fn getAudioPrefs() -> String;
@@ -67,8 +82,22 @@ extern "C" {
         ptt_key: &str,
         noise_suppression: bool,
         input_device_id: &str,
+        output_device_id: &str,
+        audio_quality: &str,
+        mic_volume: f64,
+        master_volume: f64,
+        noise_gate_threshold: f64,
     );
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
     pub fn setPttListener(enabled: bool, key_code: &str, on_mute_change: &js_sys::Function);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setConnectionQualityListener(on_quality: &js_sys::Function);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn startMicTest(on_level: &js_sys::Function) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn stopMicTest();
 }
