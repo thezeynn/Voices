@@ -17,6 +17,15 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
     pub fn startResize(direction: &str);
 
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub fn openExternal(url: &str);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesUI"])]
+    pub fn scrollToBottom(el: &web_sys::Element);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesUI"])]
+    pub fn downloadFile(url: &str, file_name: &str);
+
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
     pub async fn join(
         livekit_url: &str,

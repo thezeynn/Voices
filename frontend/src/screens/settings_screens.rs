@@ -126,9 +126,12 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
                     </div>
                 </div>
                 <div class="form-field">
-                    <label class="form-label">"Görünen Ad"</label>
-                    <input class="input" prop:value=move || display_name.get()
-                        on:input=move |ev| display_name.set(event_target_value(&ev)) />
+                    <label class="form-label">"Görünen Ad (maks. 24 karakter)"</label>
+                    <input class="input" maxlength="24" prop:value=move || display_name.get()
+                        on:input=move |ev| {
+                            let val: String = event_target_value(&ev).chars().take(24).collect();
+                            display_name.set(val);
+                        } />
                 </div>
                 <div class="form-field">
                     <label class="form-label">"Hakkında"</label>
@@ -136,8 +139,17 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
                         on:input=move |ev| bio.set(event_target_value(&ev))></textarea>
                 </div>
                 <button class="btn btn-primary btn-sm" on:click=move |_| {
+                    status.set(None);
+                    error.set(None);
+                    let dn = display_name.get();
+                    if dn.trim().is_empty() {
+                        let msg = "Görünen ad boş bırakılamaz.";
+                        error.set(Some(msg.into()));
+                        store.show_toast(true, msg);
+                        return;
+                    }
                     let req = UpdateProfileRequest {
-                        display_name: Some(display_name.get()),
+                        display_name: Some(dn),
                         bio: Some(bio.get()),
                     };
                     spawn_local(async move {
@@ -145,8 +157,12 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
                             Ok(u) => {
                                 sync_user_everywhere(store, u);
                                 status.set(Some("Profil kaydedildi".into()));
+                                store.show_toast(false, "Profil kaydedildi");
                             }
-                            Err(e) => status.set(Some(e)),
+                            Err(e) => {
+                                error.set(Some(e.clone()));
+                                store.show_toast(true, e);
+                            }
                         }
                     });
                 }>"Profili Kaydet"</button>
@@ -177,8 +193,14 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
                     };
                     spawn_local(async move {
                         match api::change_password(req).await {
-                            Ok(_) => status.set(Some("Şifre değiştirildi".into())),
-                            Err(e) => status.set(Some(e)),
+                            Ok(_) => {
+                                status.set(Some("Şifre değiştirildi".into()));
+                                store.show_toast(false, "Şifre değiştirildi");
+                            }
+                            Err(e) => {
+                                error.set(Some(e.clone()));
+                                store.show_toast(true, e);
+                            }
                         }
                     });
                 }>"Şifreyi Güncelle"</button>
@@ -202,8 +224,12 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                     s = updated;
                     store.settings.set(Some(s));
                     status.set(Some("Ayarlar kaydedildi".into()));
+                    store.show_toast(false, "Ayarlar kaydedildi");
                 }
-                Err(e) => status.set(Some(e)),
+                Err(e) => {
+                    status.set(Some(e.clone()));
+                    store.show_toast(true, e);
+                }
             }
         });
     };

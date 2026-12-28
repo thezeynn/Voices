@@ -52,12 +52,14 @@ pub struct AppStore {
     pub settings: RwSignal<Option<UserSettingsDto>>,
 
     pub typing_indicator: RwSignal<Option<String>>,
+    pub toast: RwSignal<Option<(bool, String)>>,
 
     // Active Voice State
     pub active_voice_channel: RwSignal<Option<Uuid>>,
     pub active_dm_call: RwSignal<Option<Uuid>>,
     pub incoming_call: RwSignal<Option<(Uuid, UserSummary)>>,
     pub voice_participants: RwSignal<Vec<VoiceParticipantDto>>,
+    pub voice_channel_participants: RwSignal<HashMap<Uuid, Vec<VoiceParticipantDto>>>,
     pub voice_muted: RwSignal<bool>,
     pub voice_deafened: RwSignal<bool>,
     pub voice_status: RwSignal<String>,
@@ -85,14 +87,28 @@ impl AppStore {
             notifications: RwSignal::new(vec![]),
             settings: RwSignal::new(None),
             typing_indicator: RwSignal::new(None),
+            toast: RwSignal::new(None),
             active_voice_channel: RwSignal::new(None),
             active_dm_call: RwSignal::new(None),
             incoming_call: RwSignal::new(None),
             voice_participants: RwSignal::new(vec![]),
+            voice_channel_participants: RwSignal::new(HashMap::new()),
             voice_muted: RwSignal::new(false),
             voice_deafened: RwSignal::new(false),
             voice_status: RwSignal::new("Bağlı değil".to_string()),
         }
+    }
+
+    pub fn show_toast(&self, is_error: bool, msg: impl Into<String>) {
+        let text = msg.into();
+        let toast_sig = self.toast;
+        toast_sig.set(Some((is_error, text.clone())));
+        leptos::task::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(3200).await;
+            if toast_sig.get_untracked().map(|(_, m)| m == text).unwrap_or(false) {
+                toast_sig.set(None);
+            }
+        });
     }
 }
 

@@ -126,8 +126,14 @@ pub async fn register(
     let password_hash = hash_password(&req.password)?;
     let display_name = req
         .display_name
-        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| username.clone());
+    if display_name.chars().count() > 24 {
+        return Err(AppError::BadRequest(
+            "Görünen ad en fazla 24 karakter olabilir".into(),
+        ));
+    }
 
     let user_id = repositories::create_user_tx(&state.db, &username, &email, &password_hash, &display_name).await?;
 
@@ -374,10 +380,13 @@ pub async fn complete_google_oauth(
         }
         let random_pw = generate_refresh_token();
         let pw_hash = hash_password(&random_pw)?;
-        let display_name = info
+        let display_name: String = info
             .name
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| candidate.clone());
+            .unwrap_or_else(|| candidate.clone())
+            .chars()
+            .take(24)
+            .collect();
         let uid = repositories::create_user_tx(&state.db, &candidate, &email, &pw_hash, &display_name)
             .await?;
         if let Some(pic) = info.picture {

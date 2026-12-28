@@ -1,11 +1,87 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
 use futures_util::{SinkExt, StreamExt};
 use gloo_net::websocket::{futures::WebSocket, Message};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use voices_shared::WsEvent;
 
-use crate::api::{get_access_token, WS_BASE};
+use crate::api::{self, get_access_token, WS_BASE};
 use crate::state::{AppStore, MainScreen};
+
+#[derive(Default)]
+struct WsQueueInner {
+    items: VecDeque<WsEvent>,
+    waker: Option<Waker>,
+    closed: bool,
+}
+
+#[derive(Clone, Default)]
+struct WsQueue {
+    inner: Rc<RefCell<WsQueueInner>>,
+}
+
+impl WsQueue {
+    fn push(&self, ev: WsEvent) {
+        let mut inner = self.inner.borrow_mut();
+        inner.items.push_back(ev);
+        if let Some(w) = inner.waker.take() {
+            w.wake();
+        }
+    }
+
+    fn close(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.closed = true;
+        if let Some(w) = inner.waker.take() {
+            w.wake();
+        }
+    }
+
+    fn next_event(&self) -> WsQueueNext {
+        WsQueueNext {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+struct WsQueueNext {
+    inner: Rc<RefCell<WsQueueInner>>,
+}
+
+impl Future for WsQueueNext {
+    type Output = Option<WsEvent>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(ev) = inner.items.pop_front() {
+            Poll::Ready(Some(ev))
+        } else if inner.closed {
+            Poll::Ready(None)
+        } else {
+            inner.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+thread_local! {
+    static WS_TX: RefCell<Option<WsQueue>> = const { RefCell::new(None) };
+    static TYPING_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn send_ws_event(ev: WsEvent) {
+    WS_TX.with(|tx| {
+        if let Some(q) = tx.borrow().as_ref() {
+            q.push(ev);
+        }
+    });
+}
 
 pub fn start_ws_loop(store: AppStore) {
     spawn_local(async move {
@@ -22,14 +98,32 @@ pub fn start_ws_loop(store: AppStore) {
             };
 
             let (mut write, mut read) = ws.split();
+            let queue = WsQueue::default();
+            let writer_queue = queue.clone();
+            WS_TX.with(|cell| *cell.borrow_mut() = Some(queue.clone()));
 
-            // Heartbeat ping every 25s
-            let ping_handle = spawn_local(async move {
+            // Writer task: forwards queued client events and sends 25s heartbeat pings
+            spawn_local(async move {
                 loop {
-                    gloo_timers::future::TimeoutFuture::new(25_000).await;
-                    if let Ok(json) = serde_json::to_string(&WsEvent::Ping) {
-                        if write.send(Message::Text(json)).await.is_err() {
-                            break;
+                    let ping_fut = gloo_timers::future::TimeoutFuture::new(25_000);
+                    let next_fut = writer_queue.next_event();
+                    futures_util::pin_mut!(ping_fut);
+                    futures_util::pin_mut!(next_fut);
+                    match futures_util::future::select(next_fut, ping_fut).await {
+                        futures_util::future::Either::Left((Some(ev), _)) => {
+                            if let Ok(json) = serde_json::to_string(&ev) {
+                                if write.send(Message::Text(json)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        futures_util::future::Either::Left((None, _)) => break,
+                        futures_util::future::Either::Right((_, _)) => {
+                            if let Ok(json) = serde_json::to_string(&WsEvent::Ping) {
+                                if write.send(Message::Text(json)).await.is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -46,7 +140,8 @@ pub fn start_ws_loop(store: AppStore) {
                 }
             }
 
-            drop(ping_handle);
+            queue.close();
+            WS_TX.with(|cell| *cell.borrow_mut() = None);
             gloo_timers::future::TimeoutFuture::new(2500).await;
         }
     });
@@ -55,8 +150,11 @@ pub fn start_ws_loop(store: AppStore) {
 fn handle_ws_event(store: AppStore, event: WsEvent) {
     match event {
         WsEvent::MessageCreated(msg) => {
+            let me_id = store.current_user.get_untracked().map(|u| u.id);
+            if Some(msg.sender.id) == me_id {
+                api::adjust_clock_offset(msg.created_at);
+            }
             if let Some(key) = msg.conversation_id.or(msg.channel_id) {
-                let me_id = store.current_user.get_untracked().map(|u| u.id);
                 store.message_cache.update(|cache| {
                     let list = cache.entry(key).or_default();
                     if let Some(existing) = list.iter_mut().find(|m| m.id == msg.id) {
@@ -126,13 +224,22 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             });
         }
         WsEvent::MessageDeleted { message_id, .. } => {
+            let now = chrono::Utc::now();
             store.message_cache.update(|cache| {
                 for list in cache.values_mut() {
-                    list.retain(|m| m.id != message_id);
+                    if let Some(m) = list.iter_mut().find(|m| m.id == message_id) {
+                        m.deleted_at = Some(now);
+                        m.content.clear();
+                        m.attachments.clear();
+                    }
                 }
             });
             store.messages.update(|list| {
-                list.retain(|m| m.id != message_id);
+                if let Some(m) = list.iter_mut().find(|m| m.id == message_id) {
+                    m.deleted_at = Some(now);
+                    m.content.clear();
+                    m.attachments.clear();
+                }
             });
         }
         WsEvent::UserOnline {
@@ -167,11 +274,14 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             });
         }
         WsEvent::UserTyping {
+            user_id,
             username,
             conversation_id,
             channel_id,
-            ..
         } => {
+            if store.current_user.get_untracked().map(|u| u.id) == Some(user_id) {
+                return;
+            }
             let screen = store.main_screen.get_untracked();
             let active = match screen {
                 MainScreen::DirectMessage(cid) => conversation_id == Some(cid),
@@ -182,6 +292,18 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 store
                     .typing_indicator
                     .set(Some(format!("{username} yazıyor...")));
+                let gen = TYPING_GEN.with(|g| {
+                    let next = g.get().wrapping_add(1);
+                    g.set(next);
+                    next
+                });
+                spawn_local(async move {
+                    gloo_timers::future::TimeoutFuture::new(4000).await;
+                    let still_same = TYPING_GEN.with(|g| g.get() == gen);
+                    if still_same {
+                        store.typing_indicator.set(None);
+                    }
+                });
             }
         }
         WsEvent::FriendRequested(req) => {
@@ -201,11 +323,85 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             });
         }
         WsEvent::GroupCreated(group) => {
+            let gid = group.id;
             store.groups.update(|g| {
-                if !g.iter().any(|x| x.id == group.id) {
+                if !g.iter().any(|x| x.id == gid) {
                     g.push(group);
                 }
             });
+            spawn_local(async move {
+                if let Ok(detail) = api::get_group_detail(gid).await {
+                    store.group_cache.update(|c| {
+                        c.insert(gid, detail);
+                    });
+                }
+            });
+        }
+        WsEvent::GroupMemberAdded { group_id, user } => {
+            let me_id = store.current_user.get_untracked().map(|u| u.id);
+            if Some(user.id) == me_id {
+                let already_has = store.groups.get_untracked().iter().any(|g| g.id == group_id);
+                if !already_has {
+                    spawn_local(async move {
+                        if let Ok(groups) = api::list_groups().await {
+                            store.groups.set(groups);
+                        }
+                        if let Ok(detail) = api::get_group_detail(group_id).await {
+                            store.group_cache.update(|c| {
+                                c.insert(group_id, detail);
+                            });
+                        }
+                    });
+                }
+            }
+            let member = voices_shared::GroupMemberDto {
+                user,
+                role: voices_shared::GroupRole::Member,
+                can_manage_channels: false,
+                can_invite_members: false,
+                can_remove_members: false,
+                joined_at: chrono::Utc::now(),
+            };
+            store.active_group.update(|ag| {
+                if let Some(detail) = ag {
+                    if detail.group.id == group_id && !detail.members.iter().any(|m| m.user.id == member.user.id) {
+                        detail.members.push(member.clone());
+                    }
+                }
+            });
+            store.group_cache.update(|c| {
+                if let Some(detail) = c.get_mut(&group_id) {
+                    if !detail.members.iter().any(|m| m.user.id == member.user.id) {
+                        detail.members.push(member);
+                    }
+                }
+            });
+        }
+        WsEvent::GroupMemberRemoved { group_id, user_id } => {
+            let me_id = store.current_user.get_untracked().map(|u| u.id);
+            if Some(user_id) == me_id {
+                store.groups.update(|g| g.retain(|x| x.id != group_id));
+                store.group_cache.update(|c| {
+                    c.remove(&group_id);
+                });
+                if store.active_group.get_untracked().map(|d| d.group.id == group_id).unwrap_or(false) {
+                    store.active_group.set(None);
+                    store.main_screen.set(MainScreen::Dashboard);
+                }
+            } else {
+                store.active_group.update(|ag| {
+                    if let Some(detail) = ag {
+                        if detail.group.id == group_id {
+                            detail.members.retain(|m| m.user.id != user_id);
+                        }
+                    }
+                });
+                store.group_cache.update(|c| {
+                    if let Some(detail) = c.get_mut(&group_id) {
+                        detail.members.retain(|m| m.user.id != user_id);
+                    }
+                });
+            }
         }
         WsEvent::GroupDeleted { group_id } => {
             store.groups.update(|g| g.retain(|x| x.id != group_id));
@@ -265,6 +461,12 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             channel_id,
             participant,
         } => {
+            store.voice_channel_participants.update(|map| {
+                let list = map.entry(channel_id).or_default();
+                if !list.iter().any(|x| x.user.id == participant.user.id) {
+                    list.push(participant.clone());
+                }
+            });
             if store.active_voice_channel.get_untracked() == Some(channel_id) {
                 store.voice_participants.update(|p| {
                     if !p.iter().any(|x| x.user.id == participant.user.id) {
@@ -277,6 +479,11 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             channel_id,
             user_id,
         } => {
+            store.voice_channel_participants.update(|map| {
+                if let Some(list) = map.get_mut(&channel_id) {
+                    list.retain(|x| x.user.id != user_id);
+                }
+            });
             if store.active_voice_channel.get_untracked() == Some(channel_id) {
                 store
                     .voice_participants
@@ -290,6 +497,15 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             is_deafened,
             is_speaking,
         } => {
+            store.voice_channel_participants.update(|map| {
+                if let Some(list) = map.get_mut(&channel_id) {
+                    if let Some(p) = list.iter_mut().find(|x| x.user.id == user_id) {
+                        p.is_muted = is_muted;
+                        p.is_deafened = is_deafened;
+                        p.is_speaking = is_speaking;
+                    }
+                }
+            });
             if store.active_voice_channel.get_untracked() == Some(channel_id) {
                 store.voice_participants.update(|list| {
                     if let Some(p) = list.iter_mut().find(|x| x.user.id == user_id) {

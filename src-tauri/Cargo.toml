@@ -3,6 +3,10 @@ name = "voices-desktop"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "Voices"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -20,6 +20,20 @@ use web_sys::FormData;
 pub const API_BASE: &str = "https://voices-jhph.onrender.com/api/v1";
 pub const WS_BASE: &str = "wss://voices-jhph.onrender.com/ws";
 
+thread_local! {
+    static CLOCK_OFFSET_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn adjust_clock_offset(server_dt: chrono::DateTime<chrono::Utc>) {
+    let client_ms = js_sys::Date::now() as i64;
+    let server_ms = server_dt.timestamp_millis();
+    CLOCK_OFFSET_MS.with(|c| c.set(client_ms - server_ms));
+}
+
+pub fn clock_offset_ms() -> i64 {
+    CLOCK_OFFSET_MS.with(|c| c.get())
+}
+
 pub fn resolve_media_url(path: &str) -> String {
     if path.starts_with("http://") || path.starts_with("https://") || path.starts_with("data:") {
         path.to_string()

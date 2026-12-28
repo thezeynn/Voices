@@ -41,6 +41,27 @@ fn win_start_resize(window: tauri::Window, direction: String) {
     let _ = window.start_resize_dragging(dir);
 }
 
+#[tauri::command]
+fn open_external(url: String) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+    }
+}
+
 async fn check_and_apply_update(app: tauri::AppHandle) {
     use tauri_plugin_updater::UpdaterExt;
     let Ok(updater) = app.updater() else {
@@ -75,7 +96,8 @@ pub fn run() {
             win_toggle_maximize,
             win_close,
             win_start_dragging,
-            win_start_resize
+            win_start_resize,
+            open_external
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voices desktop application");

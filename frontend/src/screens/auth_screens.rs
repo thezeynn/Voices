@@ -4,6 +4,27 @@ use voices_shared::{LoginRequest, RegisterRequest};
 
 use crate::api;
 use crate::state::{AppStore, AuthScreen};
+use crate::voice_bridge;
+
+#[component]
+fn EyeIcon(visible: bool) -> impl IntoView {
+    if visible {
+        view! {
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                <line x1="1" y1="1" x2="23" y2="23"/>
+            </svg>
+        }.into_any()
+    } else {
+        view! {
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+            </svg>
+        }.into_any()
+    }
+}
 
 #[component]
 pub fn AuthScreens(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
@@ -49,6 +70,7 @@ fn LoginView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Sync +
     let error = RwSignal::new(Option::<String>::None);
     let loading = RwSignal::new(false);
     let google_loading = RwSignal::new(false);
+    let show_password = RwSignal::new(false);
 
     let start_google = move |_| {
         if google_loading.get() {
@@ -59,9 +81,7 @@ fn LoginView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Sync +
         spawn_local(async move {
             match api::get_google_auth_url().await {
                 Ok(res) => {
-                    if let Some(w) = web_sys::window() {
-                        let _ = w.open_with_url_and_target(&res.url, "_blank");
-                    }
+                    voice_bridge::openExternal(&res.url);
                     for _ in 0..80 {
                         gloo_timers::future::TimeoutFuture::new(1500).await;
                         match api::poll_google_auth(&res.state).await {
@@ -81,7 +101,13 @@ fn LoginView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Sync +
                     }
                     error.set(Some("Google giriş zaman aşımına uğradı.".into()));
                 }
-                Err(e) => error.set(Some(e)),
+                Err(e) => {
+                    if e.contains("404") {
+                        error.set(Some("Google ile giriş şu anda sunucuda aktif değil (404). Sunucunun güncel sürümle yeniden dağıtılması gerekiyor.".into()));
+                    } else {
+                        error.set(Some(e));
+                    }
+                }
             }
             google_loading.set(false);
         });
@@ -134,13 +160,23 @@ fn LoginView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Sync +
             </div>
             <div class="form-field">
                 <label class="form-label">"Şifre"</label>
-                <input
-                    class="input"
-                    type="password"
-                    required=true
-                    prop:value=move || password.get()
-                    on:input=move |ev| password.set(event_target_value(&ev))
-                />
+                <div class="password-wrap">
+                    <input
+                        class="input"
+                        type=move || if show_password.get() { "text" } else { "password" }
+                        required=true
+                        prop:value=move || password.get()
+                        on:input=move |ev| password.set(event_target_value(&ev))
+                    />
+                    <button
+                        type="button"
+                        class="password-toggle"
+                        title=move || if show_password.get() { "Şifreyi Gizle" } else { "Şifreyi Göster" }
+                        on:click=move |_| show_password.update(|v| *v = !*v)
+                    >
+                        {move || view! { <EyeIcon visible=show_password.get() /> }}
+                    </button>
+                </div>
             </div>
             <button class="btn btn-primary" style="width:100%;" type="submit" disabled=move || loading.get()>
                 {move || if loading.get() { "Giriş yapılıyor..." } else { "Giriş Yap" }}
@@ -172,6 +208,8 @@ fn RegisterView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Syn
     let availability = RwSignal::new(Option::<bool>::None);
     let error = RwSignal::new(Option::<String>::None);
     let loading = RwSignal::new(false);
+    let show_password = RwSignal::new(false);
+    let show_confirm = RwSignal::new(false);
 
     let check_avail = move |_| {
         let u = username.get();
@@ -243,12 +281,16 @@ fn RegisterView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Syn
                 />
             </div>
             <div class="form-field">
-                <label class="form-label">"Görünen Ad (isteğe bağlı)"</label>
+                <label class="form-label">"Görünen Ad (isteğe bağlı, maks. 24 karakter)"</label>
                 <input
                     class="input"
                     type="text"
+                    maxlength="24"
                     prop:value=move || display_name.get()
-                    on:input=move |ev| display_name.set(event_target_value(&ev))
+                    on:input=move |ev| {
+                        let val: String = event_target_value(&ev).chars().take(24).collect();
+                        display_name.set(val);
+                    }
                 />
             </div>
             <div class="form-field">
@@ -263,23 +305,43 @@ fn RegisterView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Syn
             </div>
             <div class="form-field">
                 <label class="form-label">"Şifre (en az 8 karakter, harf + rakam)"</label>
-                <input
-                    class="input"
-                    type="password"
-                    required=true
-                    prop:value=move || password.get()
-                    on:input=move |ev| password.set(event_target_value(&ev))
-                />
+                <div class="password-wrap">
+                    <input
+                        class="input"
+                        type=move || if show_password.get() { "text" } else { "password" }
+                        required=true
+                        prop:value=move || password.get()
+                        on:input=move |ev| password.set(event_target_value(&ev))
+                    />
+                    <button
+                        type="button"
+                        class="password-toggle"
+                        title=move || if show_password.get() { "Şifreyi Gizle" } else { "Şifreyi Göster" }
+                        on:click=move |_| show_password.update(|v| *v = !*v)
+                    >
+                        {move || view! { <EyeIcon visible=show_password.get() /> }}
+                    </button>
+                </div>
             </div>
             <div class="form-field">
                 <label class="form-label">"Şifre Tekrar"</label>
-                <input
-                    class="input"
-                    type="password"
-                    required=true
-                    prop:value=move || password_confirm.get()
-                    on:input=move |ev| password_confirm.set(event_target_value(&ev))
-                />
+                <div class="password-wrap">
+                    <input
+                        class="input"
+                        type=move || if show_confirm.get() { "text" } else { "password" }
+                        required=true
+                        prop:value=move || password_confirm.get()
+                        on:input=move |ev| password_confirm.set(event_target_value(&ev))
+                    />
+                    <button
+                        type="button"
+                        class="password-toggle"
+                        title=move || if show_confirm.get() { "Şifreyi Gizle" } else { "Şifreyi Göster" }
+                        on:click=move |_| show_confirm.update(|v| *v = !*v)
+                    >
+                        {move || view! { <EyeIcon visible=show_confirm.get() /> }}
+                    </button>
+                </div>
             </div>
             <button class="btn btn-primary" style="width:100%;" type="submit" disabled=move || loading.get()>
                 {move || if loading.get() { "Hesap oluşturuluyor..." } else { "Hesap Oluştur" }}

@@ -19,10 +19,18 @@ pub async fn update_profile(
     user_id: Uuid,
     req: UpdateProfileRequest,
 ) -> AppResult<UserSummary> {
+    let trimmed_dn = req.display_name.as_deref().map(str::trim);
+    if let Some(dn) = trimmed_dn {
+        if dn.chars().count() > 24 {
+            return Err(AppError::BadRequest(
+                "Görünen ad en fazla 24 karakter olabilir".into(),
+            ));
+        }
+    }
     repositories::update_profile(
         db,
         user_id,
-        req.display_name.as_deref().map(str::trim),
+        trimmed_dn,
         req.bio.as_deref().map(str::trim),
     )
     .await?;

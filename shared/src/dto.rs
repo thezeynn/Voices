@@ -86,7 +86,7 @@ pub struct UserSearchResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct UpdateProfileRequest {
-    #[validate(length(min = 1, max = 64))]
+    #[validate(length(min = 1, max = 24))]
     pub display_name: Option<String>,
     #[validate(length(max = 500))]
     pub bio: Option<String>,
