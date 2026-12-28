@@ -241,10 +241,11 @@ window.VoicesVoice = (function () {
                 autoGainControl: true,
                 channelCount: 1,
                 sampleRate: 48000,
+                latency: 0.01,
             },
             publishDefaults: {
                 audioPreset: LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : undefined,
-                dtx: true,
+                dtx: false,
                 red: false,
             },
             rtcConfig: iceServers.length > 0 ? { iceServers } : undefined,
@@ -252,6 +253,12 @@ window.VoicesVoice = (function () {
 
         room.on(LivekitClient.RoomEvent.TrackSubscribed, (track, _publication, participant) => {
             if (track.kind === LivekitClient.Track.Kind.Audio) {
+                try {
+                    if (track.receiver) {
+                        if ("playoutDelayHint" in track.receiver) track.receiver.playoutDelayHint = 0;
+                        if ("jitterBufferTarget" in track.receiver) track.receiver.jitterBufferTarget = 0;
+                    }
+                } catch (_) {}
                 const uid = participant && participant.identity ? String(participant.identity) : "";
                 const vol = getUserVolume(uid);
                 const el = track.attach();
@@ -304,6 +311,11 @@ window.VoicesVoice = (function () {
         });
 
         await room.connect(livekitUrl, token);
+        if (room.localParticipant && LivekitClient.ParticipantEvent && typeof onSpeakingChange === "function") {
+            room.localParticipant.on(LivekitClient.ParticipantEvent.IsSpeakingChanged, (speaking) => {
+                onSpeakingChange(!!speaking);
+            });
+        }
         if (typeof room.startAudio === "function") {
             await room.startAudio().catch(() => {});
         }
