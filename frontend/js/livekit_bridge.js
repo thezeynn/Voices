@@ -155,9 +155,44 @@ window.VoicesVoice = (function () {
         return Number.isFinite(v) ? Math.max(0, Math.min(2.0, v)) : 1.0;
     }
 
+    function getAudioCtx() {
+        if (!audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) audioCtx = new AC({ latencyHint: "interactive" });
+        }
+        if (audioCtx && audioCtx.state === "suspended") {
+            audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+    }
+
+    function ensureGainNode(entry) {
+        if (entry.gainNode) return entry.gainNode;
+        try {
+            const ctx = getAudioCtx();
+            if (!ctx || !entry.el) return null;
+            const src = ctx.createMediaElementSource(entry.el);
+            const gain = ctx.createGain();
+            src.connect(gain);
+            gain.connect(ctx.destination);
+            entry.el.volume = 1.0;
+            entry.gainNode = gain;
+            return gain;
+        } catch (_) {
+            return null;
+        }
+    }
+
     function applyVolumeToNode(userId, vol) {
         const entry = participantAudioNodes.get(userId);
         if (!entry) return;
+        if (vol > 1.0) {
+            const gain = ensureGainNode(entry);
+            if (gain) {
+                gain.gain.value = isDeafened ? 0 : vol;
+                return;
+            }
+        }
         if (entry.gainNode) {
             entry.gainNode.gain.value = isDeafened ? 0 : vol;
         } else if (entry.el) {
@@ -172,17 +207,6 @@ window.VoicesVoice = (function () {
         map[userId] = vol;
         saveVolumes(map);
         applyVolumeToNode(userId, vol);
-    }
-
-    function getAudioCtx() {
-        if (!audioCtx) {
-            const AC = window.AudioContext || window.webkitAudioContext;
-            if (AC) audioCtx = new AC();
-        }
-        if (audioCtx && audioCtx.state === "suspended") {
-            audioCtx.resume().catch(() => {});
-        }
-        return audioCtx;
     }
 
     async function join(livekitUrl, token, stunUrl, turnUrl, turnUser, turnPass, onSpeakingChange) {
@@ -221,7 +245,7 @@ window.VoicesVoice = (function () {
             publishDefaults: {
                 audioPreset: LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : undefined,
                 dtx: true,
-                red: true,
+                red: false,
             },
             rtcConfig: iceServers.length > 0 ? { iceServers } : undefined,
         });
@@ -234,28 +258,19 @@ window.VoicesVoice = (function () {
                 el.autoplay = true;
                 el.playsInline = true;
                 el.muted = isDeafened;
+                el.volume = Math.max(0, Math.min(1.0, vol));
                 el.dataset.voicesAudio = "1";
                 if (uid) el.dataset.voicesUser = uid;
 
-                let gainNode = null;
-                try {
-                    const ctx = getAudioCtx();
-                    if (ctx) {
-                        const src = ctx.createMediaElementSource(el);
-                        gainNode = ctx.createGain();
-                        gainNode.gain.value = isDeafened ? 0 : vol;
-                        src.connect(gainNode);
-                        gainNode.connect(ctx.destination);
-                        el.volume = 1.0;
-                    } else {
-                        el.volume = Math.max(0, Math.min(1.0, vol));
-                    }
-                } catch (_) {
-                    el.volume = Math.max(0, Math.min(1.0, vol));
-                }
-
+                const entry = { el, gainNode: null };
                 if (uid) {
-                    participantAudioNodes.set(uid, { el, gainNode });
+                    participantAudioNodes.set(uid, entry);
+                }
+                if (vol > 1.0) {
+                    const gain = ensureGainNode(entry);
+                    if (gain) {
+                        gain.gain.value = isDeafened ? 0 : vol;
+                    }
                 }
 
                 document.body.appendChild(el);

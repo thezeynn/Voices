@@ -292,6 +292,7 @@ pub fn ChatView(
                                     m.id,
                                     m.edited_at.map(|t| t.timestamp_millis()),
                                     m.deleted_at.is_some(),
+                                    m.sender.avatar_url.clone(),
                                     rx,
                                 )
                             }
@@ -300,7 +301,8 @@ pub fn ChatView(
                                 let msg_id = msg.id;
                                 let is_mine = Some(msg.sender.id) == me_id;
                                 let initial = msg.sender.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                                let avatar = msg.sender.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                let fallback_avatar = msg.sender.avatar_url.clone();
+                                let img_err = RwSignal::new(false);
                                 let time_str = format_local_hhmm(msg.created_at);
                                 let is_deleted = msg.deleted_at.is_some();
                                 let orig_content = msg.content.clone();
@@ -326,9 +328,18 @@ pub fn ChatView(
                                 view! {
                                     <div class="message-row">
                                         <div class="avatar">
-                                            {match avatar {
-                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                None => view! { <span>{initial}</span> }.into_any(),
+                                            {move || {
+                                                let url_opt = if is_mine {
+                                                    store.current_user.get().and_then(|u| u.avatar_url).or_else(|| fallback_avatar.clone())
+                                                } else {
+                                                    fallback_avatar.clone()
+                                                };
+                                                match url_opt.map(|u| api::resolve_media_url(&u)) {
+                                                    Some(src) if !img_err.get() => view! {
+                                                        <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                    }.into_any(),
+                                                    _ => view! { <span>{initial.clone()}</span> }.into_any(),
+                                                }
                                             }}
                                         </div>
                                         <div style="flex:1; min-width:0;">

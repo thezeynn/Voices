@@ -44,6 +44,15 @@ fn sync_user_everywhere(store: AppStore, u: voices_shared::UserSummary) {
             }
         }
     });
+    store.message_cache.update(|cache| {
+        for msgs in cache.values_mut() {
+            for m in msgs {
+                if m.sender.id == uid {
+                    m.sender = u.clone();
+                }
+            }
+        }
+    });
 }
 
 #[component]
