@@ -1,0 +1,251 @@
+use std::collections::HashMap;
+
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Query, State, WebSocketUpgrade};
+use axum::response::IntoResponse;
+use dashmap::DashMap;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+use voices_shared::{PresenceStatus, WsEvent};
+
+use crate::error::AppError;
+use crate::middleware::verify_access_token;
+use crate::AppState;
+
+type ConnId = Uuid;
+
+#[derive(Default)]
+pub struct WsHub {
+    /// user_id -> map of conn_id -> sender (supports multiple active sessions per user)
+    connections: DashMap<Uuid, HashMap<ConnId, mpsc::UnboundedSender<WsEvent>>>,
+}
+
+impl WsHub {
+    pub fn new() -> Self {
+        Self {
+            connections: DashMap::new(),
+        }
+    }
+
+    pub fn register(&self, user_id: Uuid) -> (ConnId, mpsc::UnboundedReceiver<WsEvent>) {
+        let conn_id = Uuid::new_v4();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.connections
+            .entry(user_id)
+            .or_default()
+            .insert(conn_id, tx);
+        (conn_id, rx)
+    }
+
+    pub fn unregister(&self, user_id: Uuid, conn_id: ConnId) -> bool {
+        let mut became_offline = false;
+        if let Some(mut entry) = self.connections.get_mut(&user_id) {
+            entry.remove(&conn_id);
+            if entry.is_empty() {
+                became_offline = true;
+            }
+        }
+        if became_offline {
+            self.connections.remove(&user_id);
+        }
+        became_offline
+    }
+
+    pub fn is_connected(&self, user_id: Uuid) -> bool {
+        self.connections
+            .get(&user_id)
+            .map(|m| !m.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn send_to_user(&self, user_id: Uuid, event: &WsEvent) {
+        if let Some(conns) = self.connections.get(&user_id) {
+            for tx in conns.values() {
+                let _ = tx.send(event.clone());
+            }
+        }
+    }
+
+    pub fn send_to_users(&self, user_ids: &[Uuid], event: &WsEvent) {
+        for &uid in user_ids {
+            self.send_to_user(uid, event);
+        }
+    }
+
+    pub fn broadcast_all(&self, event: &WsEvent) {
+        for entry in self.connections.iter() {
+            for tx in entry.value().values() {
+                let _ = tx.send(event.clone());
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WsQuery {
+    pub token: String,
+}
+
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Query(query): Query<WsQuery>,
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, AppError> {
+    let auth = verify_access_token(&state, &query.token).await?;
+    Ok(ws.on_upgrade(move |socket| handle_socket(socket, state, auth.user_id, auth.username)))
+}
+
+async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, username: String) {
+    let (mut ws_sender, mut ws_receiver) = socket.split();
+    let (conn_id, mut rx) = state.ws_hub.register(user_id);
+
+    // Update user_presence to online unless user chose invisible/dnd/idle
+    let _ = sqlx::query(
+        r#"
+        UPDATE user_presence
+        SET status = CASE WHEN status = 'offline' THEN 'online' ELSE status END,
+            last_seen_at = NOW(),
+            updated_at = NOW()
+        WHERE user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .execute(&state.db)
+    .await;
+
+    if let Ok(Some((status_str, custom_status))) = sqlx::query_as::<_, (String, String)>(
+        "SELECT status, custom_status FROM user_presence WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await
+    {
+        let status = PresenceStatus::from_str_lossy(&status_str);
+        if status != PresenceStatus::Invisible {
+            broadcast_presence_to_peers(
+                &state,
+                user_id,
+                WsEvent::UserOnline {
+                    user_id,
+                    status,
+                    custom_status,
+                },
+            )
+            .await;
+        }
+    }
+
+    let send_task = tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let Ok(json) = serde_json::to_string(&event) {
+                if ws_sender.send(Message::Text(json.into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let state_clone = state.clone();
+    let recv_task = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws_receiver.next().await {
+            match msg {
+                Message::Text(text) => {
+                    if let Ok(event) = serde_json::from_str::<WsEvent>(&text) {
+                        handle_client_event(&state_clone, user_id, &username, event).await;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    });
+
+    tokio::select! {
+        _ = send_task => {},
+        _ = recv_task => {},
+    }
+
+    let became_offline = state.ws_hub.unregister(user_id, conn_id);
+    if became_offline {
+        let _ = sqlx::query(
+            "UPDATE user_presence SET status = 'offline', last_seen_at = NOW(), updated_at = NOW() WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .execute(&state.db)
+        .await;
+
+        broadcast_presence_to_peers(&state, user_id, WsEvent::UserOffline { user_id }).await;
+    }
+}
+
+async fn handle_client_event(state: &AppState, user_id: Uuid, username: &str, event: WsEvent) {
+    match event {
+        WsEvent::Ping => {
+            state.ws_hub.send_to_user(user_id, &WsEvent::Pong);
+        }
+        WsEvent::TypingStart {
+            conversation_id,
+            channel_id,
+        } => {
+            let out = WsEvent::UserTyping {
+                user_id,
+                username: username.to_string(),
+                conversation_id,
+                channel_id,
+            };
+            if let Some(conv_id) = conversation_id {
+                if let Ok(members) = sqlx::query_scalar::<_, Uuid>(
+                    "SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND user_id <> $2",
+                )
+                .bind(conv_id)
+                .bind(user_id)
+                .fetch_all(&state.db)
+                .await
+                {
+                    state.ws_hub.send_to_users(&members, &out);
+                }
+            } else if let Some(chan_id) = channel_id {
+                if let Ok(members) = sqlx::query_scalar::<_, Uuid>(
+                    r#"
+                    SELECT gm.user_id FROM group_members gm
+                    JOIN channels c ON c.group_id = gm.group_id
+                    WHERE c.id = $1 AND gm.user_id <> $2
+                    "#,
+                )
+                .bind(chan_id)
+                .bind(user_id)
+                .fetch_all(&state.db)
+                .await
+                {
+                    state.ws_hub.send_to_users(&members, &out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub async fn broadcast_presence_to_peers(state: &AppState, user_id: Uuid, event: WsEvent) {
+    // Notify friends and shared group members
+    let peers: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT peer_id FROM (
+            SELECT CASE WHEN user_a_id = $1 THEN user_b_id ELSE user_a_id END AS peer_id
+            FROM friendships WHERE user_a_id = $1 OR user_b_id = $1
+            UNION
+            SELECT gm2.user_id AS peer_id
+            FROM group_members gm1
+            JOIN group_members gm2 ON gm1.group_id = gm2.group_id
+            WHERE gm1.user_id = $1 AND gm2.user_id <> $1
+        ) sub
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    state.ws_hub.send_to_users(&peers, &event);
+}

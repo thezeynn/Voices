@@ -1,0 +1,30 @@
+# Rust / Cargo
+target/
+Cargo.lock
+**/*.rs.bk
+
+# Environment & Secrets
+.env
+.env.local
+.env.production
+
+# Local Storage & Data
+data/
+postgres_data/
+.local-pg/
+*.db
+*.sqlite
+
+# Frontend / Trunk / Node
+frontend/dist/
+node_modules/
+
+# Tauri build artifacts
+src-tauri/gen/
+src-tauri/target/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,25 @@
+FROM rust:1.85-bookworm AS builder
+
+WORKDIR /app
+COPY Cargo.toml ./
+COPY shared ./shared
+COPY backend ./backend
+COPY migrations ./migrations
+
+# Create dummy frontend and src-tauri manifests so workspace resolves
+RUN mkdir -p frontend/src src-tauri/src && \
+    echo '[package]\nname = "voices-frontend"\nversion = "0.1.0"\nedition = "2021"' > frontend/Cargo.toml && \
+    echo 'fn main() {}' > frontend/src/main.rs && \
+    echo '[package]\nname = "voices-desktop"\nversion = "0.1.0"\nedition = "2021"' > src-tauri/Cargo.toml && \
+    echo 'fn main() {}' > src-tauri/src/main.rs
+
+RUN cargo build --release -p voices-backend
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=builder /app/target/release/voices-backend /usr/local/bin/voices-backend
+COPY migrations ./migrations
+RUN mkdir -p /app/data/uploads
+EXPOSE 8080
+CMD ["voices-backend"]

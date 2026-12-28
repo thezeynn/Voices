@@ -1,0 +1,39 @@
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub fn minimize();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub fn toggleMaximize();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub fn close();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub fn startDragging();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub fn startResize(direction: &str);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn join(
+        livekit_url: &str,
+        token: &str,
+        stun_url: &str,
+        turn_url: &str,
+        turn_user: &str,
+        turn_pass: &str,
+        on_speaking: &js_sys::Function,
+    ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn leave() -> Result<(), JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn setMuted(muted: bool) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setDeafened(deafened: bool);
+}

@@ -1,0 +1,411 @@
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use uuid::Uuid;
+use voices_shared::{AttachmentDto, SendMessageRequest};
+use wasm_bindgen::JsCast;
+use web_sys::HtmlInputElement;
+
+use crate::api;
+use crate::state::AppStore;
+
+#[component]
+pub fn ChatView(
+    store: AppStore,
+    title: Signal<String>,
+    subtitle: Signal<String>,
+    conversation_id: Option<Uuid>,
+    channel_id: Option<Uuid>,
+) -> impl IntoView {
+    let draft = RwSignal::new(String::new());
+    let pending_attachments = RwSignal::new(Vec::<AttachmentDto>::new());
+    let reply_to = RwSignal::new(Option::<Uuid>::None);
+    let editing_id = RwSignal::new(Option::<Uuid>::None);
+    let edit_text = RwSignal::new(String::new());
+    let uploading = RwSignal::new(false);
+    let error = RwSignal::new(Option::<String>::None);
+    let lightbox_url = RwSignal::new(Option::<String>::None);
+    let file_input_ref = NodeRef::<leptos::html::Input>::new();
+
+    let send = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let text = draft.get();
+        let atts = pending_attachments.get();
+        if text.trim().is_empty() && atts.is_empty() {
+            return;
+        }
+        let att_ids: Vec<Uuid> = atts.iter().map(|a| a.id).collect();
+        let text_clone = text.clone();
+        let req = SendMessageRequest {
+            content: text,
+            reply_to_id: reply_to.get(),
+            attachment_ids: if att_ids.is_empty() { None } else { Some(att_ids) },
+        };
+        draft.set(String::new());
+        pending_attachments.set(vec![]);
+        reply_to.set(None);
+        error.set(None);
+
+        // Optimistic 0ms UI append
+        let temp_id = Uuid::new_v4();
+        let cache_key = conversation_id.or(channel_id);
+        if let Some(me) = store.current_user.get_untracked() {
+            let optimistic = voices_shared::MessageDto {
+                id: temp_id,
+                conversation_id,
+                channel_id,
+                sender: me,
+                reply_to_id: req.reply_to_id,
+                content: text_clone,
+                attachments: atts,
+                reactions: vec![],
+                edited_at: None,
+                deleted_at: None,
+                created_at: chrono::Utc::now(),
+            };
+            store.messages.update(|list| list.push(optimistic.clone()));
+            if let Some(k) = cache_key {
+                store.message_cache.update(|c| {
+                    c.entry(k).or_default().push(optimistic);
+                });
+            }
+        }
+
+        spawn_local(async move {
+            let res = if let Some(cid) = conversation_id {
+                api::send_dm_message(cid, req).await
+            } else if let Some(chid) = channel_id {
+                api::send_channel_message(chid, req).await
+            } else {
+                Err("Aktif sohbet yok".into())
+            };
+            match res {
+                Ok(msg) => {
+                    store.messages.update(|list| {
+                        if list.iter().any(|m| m.id == msg.id) {
+                            list.retain(|m| m.id != temp_id);
+                        } else if let Some(pos) = list.iter().position(|m| m.id == temp_id) {
+                            list[pos] = msg.clone();
+                        } else {
+                            list.push(msg.clone());
+                        }
+                    });
+                    if let Some(k) = cache_key {
+                        store.message_cache.update(|c| {
+                            let list = c.entry(k).or_default();
+                            if list.iter().any(|m| m.id == msg.id) {
+                                list.retain(|m| m.id != temp_id);
+                            } else if let Some(pos) = list.iter().position(|m| m.id == temp_id) {
+                                list[pos] = msg;
+                            } else {
+                                list.push(msg);
+                            }
+                        });
+                    }
+                }
+                Err(e) => {
+                    store.messages.update(|list| list.retain(|m| m.id != temp_id));
+                    if let Some(k) = cache_key {
+                        store.message_cache.update(|c| {
+                            if let Some(list) = c.get_mut(&k) {
+                                list.retain(|m| m.id != temp_id);
+                            }
+                        });
+                    }
+                    error.set(Some(e));
+                }
+            }
+        });
+    };
+
+    let on_file_selected = move |ev: leptos::ev::Event| {
+        let Some(target) = ev.target() else { return };
+        let Ok(input) = target.dyn_into::<HtmlInputElement>() else { return };
+        let Some(files) = input.files() else { return };
+        if let Some(file) = files.get(0) {
+            input.set_value("");
+            uploading.set(true);
+            error.set(None);
+            spawn_local(async move {
+                match api::upload_attachment(file).await {
+                    Ok(att) => pending_attachments.update(|list| list.push(att)),
+                    Err(e) => error.set(Some(e)),
+                }
+                uploading.set(false);
+            });
+        }
+    };
+
+    let on_drop = move |ev: web_sys::DragEvent| {
+        ev.prevent_default();
+        if let Some(dt) = ev.data_transfer() {
+            if let Some(files) = dt.files() {
+                if let Some(file) = files.get(0) {
+                    uploading.set(true);
+                    error.set(None);
+                    spawn_local(async move {
+                        match api::upload_attachment(file).await {
+                            Ok(att) => pending_attachments.update(|list| list.push(att)),
+                            Err(e) => error.set(Some(e)),
+                        }
+                        uploading.set(false);
+                    });
+                }
+            }
+        }
+    };
+
+    view! {
+        <div class="center-header">
+            <div style="min-width:0; display:flex; align-items:baseline; gap:10px;">
+                <strong>{move || title.get()}</strong>
+                <span style="font-size:12.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{move || subtitle.get()}</span>
+            </div>
+            <button
+                class="icon-btn ghost"
+                title="Sağ Paneli Aç/Kapat"
+                on:click=move |_| store.right_sidebar_open.update(|v| *v = !*v)
+            >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+                    <line x1="10" y1="2.5" x2="10" y2="13.5"/>
+                </svg>
+            </button>
+        </div>
+
+        <div class="center-body" on:dragover=move |ev: web_sys::DragEvent| ev.prevent_default() on:drop=on_drop>
+            {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
+            <div class="message-list">
+                {move || {
+                    let me_id = store.current_user.get().map(|u| u.id);
+                    store.messages.get().into_iter().map(|msg| {
+                        let msg_id = msg.id;
+                        let is_mine = Some(msg.sender.id) == me_id;
+                        let initial = msg.sender.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                        let avatar = msg.sender.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                        let time_str = msg.created_at.format("%H:%M").to_string();
+                        let is_deleted = msg.deleted_at.is_some();
+                        let orig_content = msg.content.clone();
+
+                        view! {
+                            <div class="message-row">
+                                <div class="avatar">
+                                    {match avatar {
+                                        Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                        None => view! { <span>{initial}</span> }.into_any(),
+                                    }}
+                                </div>
+                                <div style="flex:1; min-width:0;">
+                                    <div class="message-meta">
+                                        <span class="message-author">{msg.sender.display_name}</span>
+                                        <span class="message-time">{time_str}</span>
+                                        {msg.edited_at.map(|_| view! { <span class="message-time">"(düzenlendi)"</span> })}
+                                    </div>
+
+                                    {if editing_id.get() == Some(msg_id) {
+                                        view! {
+                                            <div style="display:flex; gap:6px; margin-top:4px;">
+                                                <input class="input" prop:value=move || edit_text.get()
+                                                    on:input=move |ev| edit_text.set(event_target_value(&ev)) />
+                                                <button class="btn btn-primary btn-sm" on:click=move |_| {
+                                                    let new_c = edit_text.get();
+                                                    editing_id.set(None);
+                                                    spawn_local(async move {
+                                                        if let Ok(updated) = api::edit_message(msg_id, new_c).await {
+                                                            store.messages.update(|l| if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated; });
+                                                        }
+                                                    });
+                                                }>"Kaydet"</button>
+                                                <button class="btn btn-surface btn-sm" on:click=move |_| editing_id.set(None)>"İptal"</button>
+                                            </div>
+                                        }.into_any()
+                                    } else if is_deleted {
+                                        view! { <div style="color:var(--text-secondary); font-style:italic;">"[Mesaj silindi]"</div> }.into_any()
+                                    } else {
+                                        view! { <div class="message-content">{msg.content}</div> }.into_any()
+                                    }}
+
+                                    {msg.attachments.into_iter().map(|att| {
+                                        let tok = api::get_access_token().unwrap_or_default();
+                                        let base_url = api::resolve_media_url(&att.download_url);
+                                        let url = format!("{base_url}?token={tok}");
+                                        if att.is_image {
+                                            let zoom_url = url.clone();
+                                            view! {
+                                                <div>
+                                                    <img
+                                                        class="attachment-preview"
+                                                        src=url.clone()
+                                                        alt=att.file_name.clone()
+                                                        title="Büyütmek için tıklayın"
+                                                        on:click=move |_| lightbox_url.set(Some(zoom_url.clone()))
+                                                    />
+                                                </div>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <div class="attachment-card">
+                                                    <span>{att.file_name}</span>
+                                                    <span style="font-size:11px; color:var(--text-secondary);">{format!("{} KB", att.file_size / 1024)}</span>
+                                                    <a class="btn btn-surface btn-sm" href=url target="_blank">"İndir"</a>
+                                                </div>
+                                            }.into_any()
+                                        }
+                                    }).collect_view()}
+
+                                    {(!msg.reactions.is_empty()).then(|| view! {
+                                        <div class="reaction-bar">
+                                            {msg.reactions.into_iter().map(|r| {
+                                                let emoji = r.emoji.clone();
+                                                let cls = if r.reacted_by_me { "reaction-chip mine" } else { "reaction-chip" };
+                                                view! {
+                                                    <button class=cls on:click=move |_| {
+                                                        let em = emoji.clone();
+                                                        spawn_local(async move {
+                                                            if let Ok(updated) = api::toggle_reaction(msg_id, em).await {
+                                                                store.messages.update(|l| if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated; });
+                                                            }
+                                                        });
+                                                    }>{format!("{} {}", r.emoji, r.count)}</button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    })}
+
+                                    {(!is_deleted).then(|| view! {
+                                        <div class="message-actions">
+                                            <button class="btn btn-sm" on:click=move |_| reply_to.set(Some(msg_id))>"Yanıtla"</button>
+                                            <button class="btn btn-sm" on:click=move |_| {
+                                                // Optimistic 0ms reaction update
+                                                store.messages.update(|l| {
+                                                    if let Some(m) = l.iter_mut().find(|x| x.id == msg_id) {
+                                                        if let Some(r) = m.reactions.iter_mut().find(|r| r.emoji == "👍") {
+                                                            if r.reacted_by_me {
+                                                                r.count = (r.count - 1).max(0);
+                                                                r.reacted_by_me = false;
+                                                            } else {
+                                                                r.count += 1;
+                                                                r.reacted_by_me = true;
+                                                            }
+                                                        } else {
+                                                            m.reactions.push(voices_shared::ReactionSummary {
+                                                                emoji: "👍".into(),
+                                                                count: 1,
+                                                                reacted_by_me: true,
+                                                            });
+                                                        }
+                                                        m.reactions.retain(|r| r.count > 0);
+                                                    }
+                                                });
+                                                spawn_local(async move {
+                                                    if let Ok(updated) = api::toggle_reaction(msg_id, "👍".into()).await {
+                                                        store.messages.update(|l| if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated; });
+                                                    }
+                                                });
+                                            }>"👍"</button>
+                                            {is_mine.then(|| view! {
+                                                <>
+                                                    <button class="btn btn-sm" on:click=move |_| {
+                                                        edit_text.set(orig_content.clone());
+                                                        editing_id.set(Some(msg_id));
+                                                    }>"Düzenle"</button>
+                                                    <button class="btn btn-sm" style="color:var(--danger);" on:click=move |_| {
+                                                        // Optimistic 0ms delete
+                                                        store.messages.update(|l| l.retain(|m| m.id != msg_id));
+                                                        if let Some(k) = conversation_id.or(channel_id) {
+                                                            store.message_cache.update(|c| {
+                                                                if let Some(l) = c.get_mut(&k) {
+                                                                    l.retain(|m| m.id != msg_id);
+                                                                }
+                                                            });
+                                                        }
+                                                        spawn_local(async move {
+                                                            let _ = api::delete_message(msg_id).await;
+                                                        });
+                                                    }>"Sil"</button>
+                                                </>
+                                            })}
+                                        </div>
+                                    })}
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()
+                }}
+            </div>
+        </div>
+
+        <div class="typing-line">
+            {move || store.typing_indicator.get().unwrap_or_default()}
+        </div>
+
+        <form class="composer-wrap" on:submit=send>
+            {move || reply_to.get().map(|_| view! {
+                <div style="font-size:12px; color:var(--accent); margin-bottom:6px; display:flex; justify-content:space-between;">
+                    <span>"Mesaja yanıt veriliyor"</span>
+                    <button type="button" on:click=move |_| reply_to.set(None)>"İptal"</button>
+                </div>
+            })}
+            {move || uploading.get().then(|| view! {
+                <div style="font-size:12px; color:var(--accent); margin-bottom:6px;">"Dosya yükleniyor..."</div>
+            })}
+            {move || {
+                let atts = pending_attachments.get();
+                (!atts.is_empty()).then(|| view! {
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                        {atts.into_iter().map(|a| {
+                            let aid = a.id;
+                            view! {
+                                <span class="reaction-chip" style="display:inline-flex; align-items:center; gap:6px;">
+                                    <span>{a.file_name}</span>
+                                    <button type="button" style="color:var(--danger); font-weight:700;" on:click=move |_| {
+                                        pending_attachments.update(|list| list.retain(|x| x.id != aid));
+                                    }>"×"</button>
+                                </span>
+                            }
+                        }).collect_view()}
+                    </div>
+                })
+            }}
+            <div class="composer-box">
+                <input node_ref=file_input_ref type="file" style="display:none;" on:change=on_file_selected />
+                <button
+                    type="button"
+                    class="icon-btn"
+                    title="Dosya veya Görsel Ekle"
+                    on:click=move |_| {
+                        if let Some(el) = file_input_ref.get() {
+                            el.click();
+                        }
+                    }
+                >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <line x1="8" y1="3" x2="8" y2="13"/>
+                        <line x1="3" y1="8" x2="13" y2="8"/>
+                    </svg>
+                </button>
+                <input
+                    class="composer-input"
+                    type="text"
+                    placeholder="Bir mesaj yaz... (sürükle & bırak desteklenir)"
+                    prop:value=move || draft.get()
+                    on:input=move |ev| draft.set(event_target_value(&ev))
+                />
+                <button class="btn btn-primary btn-sm" type="submit">"Gönder"</button>
+            </div>
+        </form>
+
+        {move || lightbox_url.get().map(|src| view! {
+            <div class="lightbox-overlay" on:click=move |_| lightbox_url.set(None)>
+                <button class="lightbox-close" title="Kapat" on:click=move |ev: web_sys::MouseEvent| {
+                    ev.stop_propagation();
+                    lightbox_url.set(None);
+                }>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path d="M3 3l10 10M13 3L3 13"/>
+                    </svg>
+                </button>
+                <img class="lightbox-img" src=src alt="Büyük Görsel" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation() />
+            </div>
+        })}
+    }
+}

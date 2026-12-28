@@ -1,0 +1,592 @@
+use std::collections::HashSet;
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use uuid::Uuid;
+use voices_shared::{
+    ChannelType, CreateChannelRequest, CreateGroupRequest, GroupRole, UpdateChannelRequest,
+    UpdateGroupRequest, UpdateMemberRoleRequest, UpdateVoiceStateRequest,
+};
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
+
+use crate::api;
+use crate::state::{AppStore, MainScreen};
+use crate::voice_bridge;
+
+#[component]
+pub fn GroupCreateView(store: AppStore) -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let description = RwSignal::new(String::new());
+    let selected = RwSignal::new(HashSet::<Uuid>::new());
+    let error = RwSignal::new(Option::<String>::None);
+    let submitting = RwSignal::new(false);
+
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if submitting.get() {
+            return;
+        }
+        submitting.set(true);
+        error.set(None);
+        let req = CreateGroupRequest {
+            name: name.get(),
+            description: Some(description.get()),
+            member_ids: selected.get().into_iter().collect(),
+        };
+        spawn_local(async move {
+            match api::create_group(req).await {
+                Ok(detail) => {
+                    let gid = detail.group.id;
+                    let first_text = detail
+                        .channels
+                        .iter()
+                        .find(|c| c.channel_type == ChannelType::Text)
+                        .map(|c| c.id);
+                    store.active_group.set(Some(detail));
+                    if let Ok(gs) = api::list_groups().await {
+                        store.groups.set(gs);
+                    }
+                    if let Some(cid) = first_text {
+                        store.main_screen.set(MainScreen::TextChannel {
+                            group_id: gid,
+                            channel_id: cid,
+                        });
+                        if let Ok(msgs) = api::list_channel_messages(cid).await {
+                            store.messages.set(msgs);
+                        }
+                    } else {
+                        store.main_screen.set(MainScreen::GroupManage(gid));
+                    }
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            submitting.set(false);
+        });
+    };
+
+    view! {
+        <div class="center-header">
+            <strong>"Grup Oluştur"</strong>
+        </div>
+        <div class="center-body">
+            <form class="card" on:submit=submit>
+                {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
+                <div class="form-field">
+                    <label class="form-label">"Grup Adı"</label>
+                    <input class="input" required=true prop:value=move || name.get()
+                        on:input=move |ev| name.set(event_target_value(&ev)) />
+                </div>
+                <div class="form-field">
+                    <label class="form-label">"Açıklama"</label>
+                    <textarea class="textarea" rows="3" prop:value=move || description.get()
+                        on:input=move |ev| description.set(event_target_value(&ev))></textarea>
+                </div>
+                <div class="form-field">
+                    <label class="form-label">"Arkadaşları Davet Et"</label>
+                    {move || store.friends.get().friends.into_iter().map(|f| {
+                        let fid = f.id;
+                        let checked = move || selected.get().contains(&fid);
+                        view! {
+                            <label style="display:flex; align-items:center; gap:8px; padding:4px 0;">
+                                <input type="checkbox" prop:checked=checked on:change=move |_| {
+                                    selected.update(|set| {
+                                        if !set.remove(&fid) {
+                                            set.insert(fid);
+                                        }
+                                    });
+                                } />
+                                <span>{format!("{} (@{})", f.display_name, f.username)}</span>
+                            </label>
+                        }
+                    }).collect_view()}
+                </div>
+                <button class="btn btn-primary" type="submit" disabled=move || submitting.get()>
+                    {move || if submitting.get() { "Oluşturuluyor..." } else { "Grup Oluştur" }}
+                </button>
+            </form>
+        </div>
+    }
+}
+
+#[component]
+pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
+    let group_name = RwSignal::new(String::new());
+    let group_desc = RwSignal::new(String::new());
+    let chan_name = RwSignal::new(String::new());
+    let chan_type = RwSignal::new("text".to_string());
+    let status_msg = RwSignal::new(Option::<String>::None);
+
+    Effect::new(move |_| {
+        if let Some(detail) = store.active_group.get() {
+            if detail.group.id == group_id {
+                group_name.set(detail.group.name);
+                group_desc.set(detail.group.description);
+            }
+        }
+    });
+
+    let reload = move || {
+        spawn_local(async move {
+            if let Ok(detail) = api::get_group_detail(group_id).await {
+                store.active_group.set(Some(detail));
+            }
+            if let Ok(gs) = api::list_groups().await {
+                store.groups.set(gs);
+            }
+        });
+    };
+
+    view! {
+        <div class="center-header">
+            <strong>"Grup Ayarları ve Kanallar"</strong>
+        </div>
+        <div class="center-body">
+            {move || status_msg.get().map(|m| view! { <div class="success-banner">{m}</div> })}
+
+            <div class="card">
+                <h3 style="margin-bottom:10px;">"Grup Bilgileri"</h3>
+                <div class="form-field">
+                    <label class="form-label">"Ad"</label>
+                    <input class="input" prop:value=move || group_name.get()
+                        on:input=move |ev| group_name.set(event_target_value(&ev)) />
+                </div>
+                <div class="form-field">
+                    <label class="form-label">"Açıklama"</label>
+                    <textarea class="textarea" rows="2" prop:value=move || group_desc.get()
+                        on:input=move |ev| group_desc.set(event_target_value(&ev))></textarea>
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <button class="btn btn-primary btn-sm" on:click=move |_| {
+                        let req = UpdateGroupRequest {
+                            name: Some(group_name.get()),
+                            description: Some(group_desc.get()),
+                        };
+                        spawn_local(async move {
+                            match api::update_group(group_id, req).await {
+                                Ok(_) => {
+                                    status_msg.set(Some("Grup güncellendi".into()));
+                                    reload();
+                                }
+                                Err(e) => status_msg.set(Some(e)),
+                            }
+                        });
+                    }>"Değişiklikleri Kaydet"</button>
+                    <button class="btn btn-danger btn-sm" on:click=move |_| {
+                        spawn_local(async move {
+                            match api::delete_group(group_id).await {
+                                Ok(_) => {
+                                    store.active_group.set(None);
+                                    if let Ok(gs) = api::list_groups().await {
+                                        store.groups.set(gs);
+                                    }
+                                    store.main_screen.set(MainScreen::Dashboard);
+                                }
+                                Err(e) => status_msg.set(Some(e)),
+                            }
+                        });
+                    }>"Grubu Sil"</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3 style="margin-bottom:10px;">"Kanal Oluştur"</h3>
+                <div style="display:flex; gap:8px;">
+                    <input class="input" placeholder="kanal-adi" prop:value=move || chan_name.get()
+                        on:input=move |ev| chan_name.set(event_target_value(&ev)) />
+                    <select class="select" style="max-width:140px;" on:change=move |ev| chan_type.set(event_target_value(&ev))>
+                        <option value="text">"Metin"</option>
+                        <option value="voice">"Ses"</option>
+                    </select>
+                    <button class="btn btn-primary btn-sm" on:click=move |_| {
+                        let ct = if chan_type.get() == "voice" { ChannelType::Voice } else { ChannelType::Text };
+                        let req = CreateChannelRequest {
+                            name: chan_name.get(),
+                            topic: None,
+                            channel_type: ct,
+                            is_private: Some(false),
+                        };
+                        chan_name.set(String::new());
+                        spawn_local(async move {
+                            match api::create_channel(group_id, req).await {
+                                Ok(_) => {
+                                    status_msg.set(Some("Kanal oluşturuldu".into()));
+                                    reload();
+                                }
+                                Err(e) => status_msg.set(Some(e)),
+                            }
+                        });
+                    }>"Oluştur"</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3 style="margin-bottom:10px;">"Mevcut Odalar"</h3>
+                {move || store.active_group.get().map(|detail| {
+                    let can_manage = matches!(detail.group.my_role, GroupRole::Owner | GroupRole::Admin);
+                    detail.channels.into_iter().map(|ch| {
+                        let chid = ch.id;
+                        let name_sig = RwSignal::new(ch.name.clone());
+                        view! {
+                            <div class="list-row" style="gap:8px;">
+                                <input
+                                    class="input"
+                                    style="flex:1;"
+                                    disabled=!can_manage
+                                    prop:value=move || name_sig.get()
+                                    on:input=move |ev| name_sig.set(event_target_value(&ev))
+                                />
+                                {can_manage.then(|| view! {
+                                    <>
+                                        <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                            let next = name_sig.get();
+                                            spawn_local(async move {
+                                                match api::update_channel(chid, UpdateChannelRequest { name: Some(next), topic: None }).await {
+                                                    Ok(_) => {
+                                                        status_msg.set(Some("Oda adı güncellendi".into()));
+                                                        reload();
+                                                    }
+                                                    Err(e) => status_msg.set(Some(e)),
+                                                }
+                                            });
+                                        }>"Kaydet"</button>
+                                        <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                            spawn_local(async move {
+                                                match api::delete_channel(chid).await {
+                                                    Ok(_) => {
+                                                        status_msg.set(Some("Oda silindi".into()));
+                                                        reload();
+                                                    }
+                                                    Err(e) => status_msg.set(Some(e)),
+                                                }
+                                            });
+                                        }>"Sil"</button>
+                                    </>
+                                })}
+                            </div>
+                        }
+                    }).collect_view()
+                })}
+            </div>
+
+            <div class="card">
+                <h3 style="margin-bottom:10px;">"Arkadaş Davet Et / Üye Ekle"</h3>
+                {move || {
+                    let member_ids: HashSet<Uuid> = store
+                        .active_group
+                        .get()
+                        .map(|d| d.members.iter().map(|m| m.user.id).collect())
+                        .unwrap_or_default();
+                    let invitable: Vec<_> = store
+                        .friends
+                        .get()
+                        .friends
+                        .into_iter()
+                        .filter(|f| !member_ids.contains(&f.id))
+                        .collect();
+                    if invitable.is_empty() {
+                        view! { <p style="color:var(--text-secondary); font-size:13px;">"Gruba eklenebilecek başka arkadaşın yok."</p> }.into_any()
+                    } else {
+                        invitable.into_iter().map(|f| {
+                            let fid = f.id;
+                            let fname = f.display_name.clone();
+                            view! {
+                                <div class="list-row">
+                                    <div>
+                                        <strong>{f.display_name}</strong>
+                                        <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", f.username)}</span>
+                                    </div>
+                                    <button class="btn btn-primary btn-sm" on:click=move |_| {
+                                        let label = fname.clone();
+                                        status_msg.set(Some(format!("{label} gruba eklendi")));
+                                        spawn_local(async move {
+                                            if api::add_group_member(group_id, fid).await.is_ok() {
+                                                reload();
+                                            }
+                                        });
+                                    }>"Gruba Ekle"</button>
+                                </div>
+                            }
+                        }).collect_view().into_any()
+                    }
+                }}
+            </div>
+
+            <div class="card">
+                <h3 style="margin-bottom:10px;">"Üyeler ve Roller"</h3>
+                {move || store.active_group.get().map(|detail| {
+                    let is_owner = detail.group.my_role == GroupRole::Owner;
+                    detail.members.into_iter().map(|m| {
+                        let uid = m.user.id;
+                        let is_target_owner = m.role == GroupRole::Owner;
+                        view! {
+                            <div class="list-row">
+                                <div>
+                                    <strong>{m.user.display_name}</strong>
+                                    <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{} · {}", m.user.username, m.role.as_str())}</span>
+                                </div>
+                                {(is_owner && !is_target_owner).then(|| view! {
+                                    <div style="display:flex; gap:6px;">
+                                        <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                            let next_role = if m.role == GroupRole::Admin { GroupRole::Member } else { GroupRole::Admin };
+                                            spawn_local(async move {
+                                                let _ = api::update_member_role(group_id, uid, UpdateMemberRoleRequest {
+                                                    role: next_role,
+                                                    can_manage_channels: None,
+                                                    can_invite_members: None,
+                                                    can_remove_members: None,
+                                                }).await;
+                                                reload();
+                                            });
+                                        }>{if m.role == GroupRole::Admin { "Yetkiyi Al" } else { "Yönetici Yap" }}</button>
+                                        <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                            spawn_local(async move {
+                                                let _ = api::transfer_ownership(group_id, uid).await;
+                                                reload();
+                                            });
+                                        }>"Sahipliği Devret"</button>
+                                        <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                            spawn_local(async move {
+                                                let _ = api::remove_group_member(group_id, uid).await;
+                                                reload();
+                                            });
+                                        }>"Çıkar"</button>
+                                    </div>
+                                })}
+                            </div>
+                        }
+                    }).collect_view()
+                })}
+            </div>
+        </div>
+    }
+}
+
+pub fn join_voice_channel(
+    store: AppStore,
+    channel_id: Uuid,
+    error_signal: Option<RwSignal<Option<String>>>,
+) {
+    if store.active_voice_channel.get_untracked() == Some(channel_id) {
+        return;
+    }
+    if let Some(err_sig) = error_signal {
+        err_sig.set(None);
+    }
+    store.voice_status.set("Bağlanıyor...".into());
+    store.right_sidebar_open.set(true);
+    spawn_local(async move {
+        match api::join_voice(channel_id).await {
+            Ok(res) => {
+                store.active_voice_channel.set(Some(channel_id));
+                store.voice_participants.set(res.participants);
+
+                let cb = Closure::<dyn FnMut(bool)>::new(move |speaking: bool| {
+                    if let Some(me) = store.current_user.get_untracked() {
+                        store.voice_participants.update(|list| {
+                            if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                p.is_speaking = speaking;
+                            }
+                        });
+                    }
+                    spawn_local(async move {
+                        let _ = api::update_voice_state(
+                            channel_id,
+                            UpdateVoiceStateRequest {
+                                is_muted: None,
+                                is_deafened: None,
+                                is_speaking: Some(speaking),
+                            },
+                        )
+                        .await;
+                    });
+                });
+                let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+                cb.forget();
+
+                match voice_bridge::join(
+                    &res.livekit_url,
+                    &res.token,
+                    &res.stun_url,
+                    &res.turn_url,
+                    &res.turn_username,
+                    &res.turn_password,
+                    &cb_fn,
+                )
+                .await
+                {
+                    Ok(_) => store.voice_status.set("Bağlandı".into()),
+                    Err(e) => {
+                        let msg = format!("Ses bağlantısı başarısız: {:?}", e);
+                        store.voice_status.set("Hata".into());
+                        if let Some(err_sig) = error_signal {
+                            err_sig.set(Some(msg));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                store.voice_status.set("Bağlı değil".into());
+                if let Some(err_sig) = error_signal {
+                    err_sig.set(Some(e));
+                }
+            }
+        }
+    });
+}
+
+pub fn leave_voice_channel(store: AppStore, channel_id: Uuid) {
+    store.active_voice_channel.set(None);
+    store.voice_participants.set(vec![]);
+    store.voice_status.set("Bağlı değil".into());
+    store.voice_muted.set(false);
+    store.voice_deafened.set(false);
+    store.right_sidebar_open.set(false);
+    spawn_local(async move {
+        let _ = voice_bridge::leave().await;
+        let _ = api::leave_voice(channel_id).await;
+    });
+}
+
+#[component]
+pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> impl IntoView {
+    let _ = group_id;
+    let error = RwSignal::new(Option::<String>::None);
+
+    let join = move |_| {
+        join_voice_channel(store, channel_id, Some(error));
+    };
+
+    let leave = move |_| {
+        leave_voice_channel(store, channel_id);
+    };
+
+    let toggle_mute = move |_| {
+        let next = !store.voice_muted.get();
+        store.voice_muted.set(next);
+        if let Some(me) = store.current_user.get_untracked() {
+            store.voice_participants.update(|list| {
+                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                    p.is_muted = next;
+                }
+            });
+        }
+        spawn_local(async move {
+            let _ = voice_bridge::setMuted(next).await;
+            let _ = api::update_voice_state(
+                channel_id,
+                UpdateVoiceStateRequest {
+                    is_muted: Some(next),
+                    is_deafened: None,
+                    is_speaking: None,
+                },
+            )
+            .await;
+        });
+    };
+
+    let toggle_deafen = move |_| {
+        let next = !store.voice_deafened.get();
+        store.voice_deafened.set(next);
+        if let Some(me) = store.current_user.get_untracked() {
+            store.voice_participants.update(|list| {
+                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                    p.is_deafened = next;
+                }
+            });
+        }
+        voice_bridge::setDeafened(next);
+        spawn_local(async move {
+            let _ = api::update_voice_state(
+                channel_id,
+                UpdateVoiceStateRequest {
+                    is_muted: None,
+                    is_deafened: Some(next),
+                    is_speaking: None,
+                },
+            )
+            .await;
+        });
+    };
+
+    view! {
+        <div class="center-header">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <strong>"Ses Kanalı"</strong>
+                <span style="font-size:12px; color:var(--text-secondary);">{move || store.voice_status.get()}</span>
+            </div>
+            <button
+                class="icon-btn ghost"
+                title="Sağ Paneli Aç/Kapat"
+                on:click=move |_| store.right_sidebar_open.update(|v| *v = !*v)
+            >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+                    <line x1="10" y1="2.5" x2="10" y2="13.5"/>
+                </svg>
+            </button>
+        </div>
+        <div class="center-body">
+            {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
+
+            <div class="card" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                <div>
+                    <strong>"Sesli Sohbet"</strong>
+                    <div style="font-size:12px; color:var(--text-secondary);">
+                        {move || format!("Durum: {}", store.voice_status.get())}
+                    </div>
+                </div>
+                <div style="display:flex; gap:8px;">
+                    {move || if store.active_voice_channel.get() == Some(channel_id) {
+                        view! {
+                            <>
+                                <button class="btn btn-surface btn-sm" on:click=toggle_mute>
+                                    {move || if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }}
+                                </button>
+                                <button class="btn btn-surface btn-sm" on:click=toggle_deafen>
+                                    {move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }}
+                                </button>
+                                <button class="btn btn-danger btn-sm" on:click=leave>"Bağlantıyı Kes"</button>
+                            </>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <button class="btn btn-primary" on:click=join>"Sese Katıl"</button>
+                        }.into_any()
+                    }}
+                </div>
+            </div>
+
+            <div class="card">
+                <h3 style="margin-bottom:10px;">"Bağlı Katılımcılar"</h3>
+                {move || {
+                    let parts = store.voice_participants.get();
+                    if parts.is_empty() {
+                        view! { <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p> }.into_any()
+                    } else {
+                        parts.into_iter().map(|p| {
+                            let speaking_style = if p.is_speaking {
+                                "border-color: var(--success);"
+                            } else {
+                                ""
+                            };
+                            view! {
+                                <div class="list-row" style=speaking_style>
+                                    <div>
+                                        <strong>{p.user.display_name}</strong>
+                                        <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", p.user.username)}</span>
+                                    </div>
+                                    <div style="display:flex; gap:6px; font-size:12px;">
+                                        {p.is_speaking.then(|| view! { <span style="color:var(--success);">"Konuşuyor"</span> })}
+                                        {p.is_muted.then(|| view! { <span style="color:var(--danger);">"Susturulmuş"</span> })}
+                                        {p.is_deafened.then(|| view! { <span style="color:var(--warning);">"Sağırlaştırılmış"</span> })}
+                                    </div>
+                                </div>
+                            }
+                        }).collect_view().into_any()
+                    }
+                }}
+            </div>
+        </div>
+    }
+}

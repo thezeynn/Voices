@@ -1,0 +1,100 @@
+use std::collections::HashMap;
+use leptos::prelude::*;
+use uuid::Uuid;
+use voices_shared::{
+    ConversationDto, FriendListResponse, GroupDetailDto, GroupDto, MessageDto, NotificationDto,
+    UserSettingsDto, UserSummary, VoiceParticipantDto,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthScreen {
+    Welcome,
+    Login,
+    Register,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainScreen {
+    Dashboard,
+    FriendsAll,
+    FriendsOnline,
+    FriendsIncoming,
+    FriendsOutgoing,
+    UserSearch,
+    DirectMessage(Uuid),
+    GroupCreate,
+    GroupManage(Uuid),
+    TextChannel { group_id: Uuid, channel_id: Uuid },
+    VoiceChannel { group_id: Uuid, channel_id: Uuid },
+    Profile,
+    SettingsApp,
+    SettingsNotifications,
+    SettingsPrivacy,
+    Notifications,
+}
+
+#[derive(Clone, Copy)]
+pub struct AppStore {
+    pub current_user: RwSignal<Option<UserSummary>>,
+    pub auth_screen: RwSignal<AuthScreen>,
+    pub main_screen: RwSignal<MainScreen>,
+    pub right_sidebar_open: RwSignal<bool>,
+
+    pub friends: RwSignal<FriendListResponse>,
+    pub conversations: RwSignal<Vec<ConversationDto>>,
+    pub groups: RwSignal<Vec<GroupDto>>,
+    pub active_group: RwSignal<Option<GroupDetailDto>>,
+    pub messages: RwSignal<Vec<MessageDto>>,
+    pub message_cache: RwSignal<HashMap<Uuid, Vec<MessageDto>>>,
+    pub group_cache: RwSignal<HashMap<Uuid, GroupDetailDto>>,
+    pub notifications: RwSignal<Vec<NotificationDto>>,
+    pub settings: RwSignal<Option<UserSettingsDto>>,
+
+    pub typing_indicator: RwSignal<Option<String>>,
+
+    // Active Voice State
+    pub active_voice_channel: RwSignal<Option<Uuid>>,
+    pub voice_participants: RwSignal<Vec<VoiceParticipantDto>>,
+    pub voice_muted: RwSignal<bool>,
+    pub voice_deafened: RwSignal<bool>,
+    pub voice_status: RwSignal<String>,
+}
+
+impl AppStore {
+    pub fn new() -> Self {
+        Self {
+            current_user: RwSignal::new(None),
+            auth_screen: RwSignal::new(AuthScreen::Welcome),
+            main_screen: RwSignal::new(MainScreen::Dashboard),
+            right_sidebar_open: RwSignal::new(true),
+            friends: RwSignal::new(FriendListResponse {
+                friends: vec![],
+                incoming_requests: vec![],
+                outgoing_requests: vec![],
+                blocked_users: vec![],
+            }),
+            conversations: RwSignal::new(vec![]),
+            groups: RwSignal::new(vec![]),
+            active_group: RwSignal::new(None),
+            messages: RwSignal::new(vec![]),
+            message_cache: RwSignal::new(HashMap::new()),
+            group_cache: RwSignal::new(HashMap::new()),
+            notifications: RwSignal::new(vec![]),
+            settings: RwSignal::new(None),
+            typing_indicator: RwSignal::new(None),
+            active_voice_channel: RwSignal::new(None),
+            voice_participants: RwSignal::new(vec![]),
+            voice_muted: RwSignal::new(false),
+            voice_deafened: RwSignal::new(false),
+            voice_status: RwSignal::new("Bağlı değil".to_string()),
+        }
+    }
+}
+
+pub fn apply_theme(theme: &str) {
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        if let Some(root) = doc.document_element() {
+            let _ = root.set_attribute("data-theme", theme);
+        }
+    }
+}

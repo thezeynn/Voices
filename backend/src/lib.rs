@@ -1,0 +1,100 @@
+pub mod auth;
+pub mod channels;
+pub mod configuration;
+pub mod conversations;
+pub mod database;
+pub mod error;
+pub mod files;
+pub mod friends;
+pub mod groups;
+pub mod messages;
+pub mod middleware;
+pub mod notifications;
+pub mod presence;
+pub mod users;
+pub mod voice;
+pub mod websocket;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::http::Method;
+use axum::routing::get;
+use axum::Router;
+use dashmap::DashMap;
+use sqlx::PgPool;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::trace::TraceLayer;
+use uuid::Uuid;
+
+use crate::configuration::AppConfig;
+use crate::websocket::WsHub;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: AppConfig,
+    pub db: PgPool,
+    pub ws_hub: Arc<WsHub>,
+    pub rate_limits: Arc<DashMap<String, Vec<Instant>>>,
+    /// Short-lived cache of valid (session_id -> (user_id, verified_at)) to avoid remote DB round-trip per request
+    pub session_cache: Arc<DashMap<Uuid, (Uuid, Instant)>>,
+}
+
+impl AppState {
+    pub fn new(config: AppConfig, db: PgPool, ws_hub: Arc<WsHub>) -> Self {
+        Self {
+            config,
+            db,
+            ws_hub,
+            rate_limits: Arc::new(DashMap::new()),
+            session_cache: Arc::new(DashMap::new()),
+        }
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(Any);
+
+    let api_routes = Router::new()
+        .nest("/auth", auth::routes::router())
+        .nest("/users", users::routes::router())
+        .nest("/friends", friends::routes::router())
+        .nest("/conversations", conversations::routes::router())
+        .nest("/messages", messages::routes::router())
+        .nest("/groups", groups::routes::router())
+        .nest("/channels", channels::routes::router())
+        .nest("/voice", voice::routes::router())
+        .nest("/files", files::routes::router())
+        .nest("/notifications", notifications::routes::router())
+        .nest("/presence", presence::routes::router());
+
+    Router::new()
+        .route("/health", get(health_check))
+        .route("/ws", get(websocket::ws_handler))
+        .nest("/api/v1", api_routes)
+        .layer(RequestBodyLimitLayer::new(
+            state.config.max_upload_size_bytes + 1024 * 1024,
+        ))
+        .layer(TraceLayer::new_for_http())
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn health_check() -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "status": "ok",
+        "service": "voices-backend",
+        "version": env!("CARGO_PKG_VERSION")
+    }))
+}

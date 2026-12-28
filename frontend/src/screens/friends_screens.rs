@@ -1,0 +1,279 @@
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use uuid::Uuid;
+use voices_shared::{FriendState, PresenceStatus, SendFriendRequestDto, UserSearchResult};
+
+use crate::api;
+use crate::state::{AppStore, MainScreen};
+
+#[component]
+pub fn FriendsView(store: AppStore) -> impl IntoView {
+    let feedback = RwSignal::new(Option::<String>::None);
+
+    let refresh_friends = move || {
+        spawn_local(async move {
+            if let Ok(list) = api::list_friends().await {
+                store.friends.set(list);
+            }
+        });
+    };
+
+    let open_dm = move |peer_id: Uuid| {
+        if let Some(existing) = store.conversations.get_untracked().into_iter().find(|c| c.peer.id == peer_id) {
+            let cid = existing.id;
+            let cached = store.message_cache.get_untracked().get(&cid).cloned().unwrap_or_default();
+            store.messages.set(cached);
+            store.main_screen.set(MainScreen::DirectMessage(cid));
+            spawn_local(async move {
+                if let Ok(msgs) = api::list_dm_messages(cid).await {
+                    store.message_cache.update(|c| { c.insert(cid, msgs.clone()); });
+                    if store.main_screen.get_untracked() == MainScreen::DirectMessage(cid) {
+                        store.messages.set(msgs);
+                    }
+                }
+            });
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(conv) = api::open_dm(peer_id).await {
+                let cid = conv.id;
+                store.main_screen.set(MainScreen::DirectMessage(cid));
+                spawn_local(async move {
+                    if let Ok(convs) = api::list_conversations().await {
+                        store.conversations.set(convs);
+                    }
+                });
+                if let Ok(msgs) = api::list_dm_messages(cid).await {
+                    store.message_cache.update(|c| { c.insert(cid, msgs.clone()); });
+                    if store.main_screen.get_untracked() == MainScreen::DirectMessage(cid) {
+                        store.messages.set(msgs);
+                    }
+                }
+            }
+        });
+    };
+
+    view! {
+        <div class="center-header">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <strong>"Arkadaşlar"</strong>
+            </div>
+            <button class="btn btn-primary btn-sm" on:click=move |_| store.main_screen.set(MainScreen::UserSearch)>
+                "Arkadaş Ekle"
+            </button>
+        </div>
+        <div class="center-body">
+            <div class="tabs">
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsAll { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                    on:click=move |_| store.main_screen.set(MainScreen::FriendsAll)>"Tüm Arkadaşlar"</button>
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsOnline { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                    on:click=move |_| store.main_screen.set(MainScreen::FriendsOnline)>"Çevrimiçi"</button>
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsIncoming { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                    on:click=move |_| store.main_screen.set(MainScreen::FriendsIncoming)>
+                    {move || format!("Gelen ({})", store.friends.get().incoming_requests.len())}
+                </button>
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsOutgoing { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                    on:click=move |_| store.main_screen.set(MainScreen::FriendsOutgoing)>
+                    {move || format!("Giden ({})", store.friends.get().outgoing_requests.len())}
+                </button>
+            </div>
+
+            {move || feedback.get().map(|f| view! { <div class="success-banner">{f}</div> })}
+
+            {move || {
+                let data = store.friends.get();
+                match store.main_screen.get() {
+                    MainScreen::FriendsOnline => {
+                        let online: Vec<_> = data.friends.into_iter().filter(|u| u.status == PresenceStatus::Online || u.status == PresenceStatus::Idle || u.status == PresenceStatus::Dnd).collect();
+                        if online.is_empty() {
+                            view! { <p style="color:var(--text-secondary);">"Şu anda çevrimiçi arkadaşın yok."</p> }.into_any()
+                        } else {
+                            online.into_iter().map(|u| {
+                                let uid = u.id;
+                                view! {
+                                    <div class="list-row">
+                                        <div>
+                                            <strong>{u.display_name}</strong>
+                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
+                                        </div>
+                                        <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
+                                    </div>
+                                }
+                            }).collect_view().into_any()
+                        }
+                    }
+                    MainScreen::FriendsIncoming => {
+                        if data.incoming_requests.is_empty() {
+                            view! { <p style="color:var(--text-secondary);">"Gelen arkadaşlık isteği yok."</p> }.into_any()
+                        } else {
+                            data.incoming_requests.into_iter().map(|req| {
+                                let rid = req.id;
+                                view! {
+                                    <div class="list-row">
+                                        <div>
+                                            <strong>{req.sender.display_name}</strong>
+                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", req.sender.username)}</span>
+                                        </div>
+                                        <div style="display:flex; gap:6px;">
+                                            <button class="btn btn-success btn-sm" on:click=move |_| {
+                                                spawn_local(async move {
+                                                    let _ = api::accept_friend_request(rid).await;
+                                                    refresh_friends();
+                                                });
+                                            }>"Kabul Et"</button>
+                                            <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                                spawn_local(async move {
+                                                    let _ = api::reject_friend_request(rid).await;
+                                                    refresh_friends();
+                                                });
+                                            }>"Reddet"</button>
+                                        </div>
+                                    </div>
+                                }
+                            }).collect_view().into_any()
+                        }
+                    }
+                    MainScreen::FriendsOutgoing => {
+                        if data.outgoing_requests.is_empty() {
+                            view! { <p style="color:var(--text-secondary);">"Giden arkadaşlık isteği yok."</p> }.into_any()
+                        } else {
+                            data.outgoing_requests.into_iter().map(|req| {
+                                let rid = req.id;
+                                view! {
+                                    <div class="list-row">
+                                        <div>
+                                            <strong>{req.receiver.display_name}</strong>
+                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", req.receiver.username)}</span>
+                                        </div>
+                                        <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                            spawn_local(async move {
+                                                let _ = api::cancel_friend_request(rid).await;
+                                                refresh_friends();
+                                            });
+                                        }>"İptal Et"</button>
+                                    </div>
+                                }
+                            }).collect_view().into_any()
+                        }
+                    }
+                    _ => {
+                        if data.friends.is_empty() {
+                            view! { <p style="color:var(--text-secondary);">"Henüz arkadaş eklemedin. Kullanıcı adıyla aramak için 'Arkadaş Ekle'ye tıkla."</p> }.into_any()
+                        } else {
+                            data.friends.into_iter().map(|u| {
+                                let uid = u.id;
+                                let status_class = format!("status-dot status-{}", u.status.as_str());
+                                view! {
+                                    <div class="list-row">
+                                        <div style="display:flex; align-items:center; gap:10px;">
+                                            <span class=status_class></span>
+                                            <div>
+                                                <strong>{u.display_name}</strong>
+                                                <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
+                                            </div>
+                                        </div>
+                                        <div style="display:flex; gap:6px;">
+                                            <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
+                                            <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                                spawn_local(async move {
+                                                    let _ = api::remove_friend(uid).await;
+                                                    refresh_friends();
+                                                });
+                                            }>"Çıkar"</button>
+                                            <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                                spawn_local(async move {
+                                                    let _ = api::block_user(uid).await;
+                                                    refresh_friends();
+                                                });
+                                            }>"Engelle"</button>
+                                        </div>
+                                    </div>
+                                }
+                            }).collect_view().into_any()
+                        }
+                    }
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
+pub fn UserSearchView(store: AppStore) -> impl IntoView {
+    let query = RwSignal::new(String::new());
+    let results = RwSignal::new(Vec::<UserSearchResult>::new());
+    let status_msg = RwSignal::new(Option::<String>::None);
+
+    let do_search = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let q = query.get();
+        if q.trim().is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match api::search_users(&q).await {
+                Ok(r) => results.set(r),
+                Err(e) => status_msg.set(Some(e)),
+            }
+        });
+    };
+
+    view! {
+        <div class="center-header">
+            <strong>"Kullanıcı Bul"</strong>
+            <button class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::FriendsAll)>"Arkadaşlara Dön"</button>
+        </div>
+        <div class="center-body">
+            <form class="card" style="display:flex; gap:10px;" on:submit=do_search>
+                <input
+                    class="input"
+                    type="text"
+                    placeholder="Tam veya kısmi kullanıcı adıyla ara..."
+                    prop:value=move || query.get()
+                    on:input=move |ev| query.set(event_target_value(&ev))
+                />
+                <button class="btn btn-primary" type="submit">"Ara"</button>
+            </form>
+            {move || status_msg.get().map(|m| view! { <div class="success-banner">{m}</div> })}
+            {move || results.get().into_iter().map(|item| {
+                let uid = item.user.id;
+                let state = item.friend_state;
+                view! {
+                    <div class="list-row">
+                        <div>
+                            <strong>{item.user.display_name}</strong>
+                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", item.user.username)}</span>
+                            <div style="font-size:12px; color:var(--text-secondary);">{item.user.bio}</div>
+                        </div>
+                        <div>
+                            {match state {
+                                FriendState::None => view! {
+                                    <button class="btn btn-primary btn-sm" on:click=move |_| {
+                                        spawn_local(async move {
+                                            match api::send_friend_request(SendFriendRequestDto {
+                                                target_user_id: Some(uid),
+                                                target_username: None,
+                                            }).await {
+                                                Ok(_) => {
+                                                    status_msg.set(Some("Arkadaşlık isteği gönderildi!".into()));
+                                                    if let Ok(list) = api::list_friends().await {
+                                                        store.friends.set(list);
+                                                    }
+                                                }
+                                                Err(e) => status_msg.set(Some(e)),
+                                            }
+                                        });
+                                    }>"Arkadaş Ekle"</button>
+                                }.into_any(),
+                                FriendState::Friends => view! { <span class="badge">"Arkadaş"</span> }.into_any(),
+                                FriendState::PendingOutgoing => view! { <span style="color:var(--text-secondary); font-size:12px;">"İstek Gönderildi"</span> }.into_any(),
+                                FriendState::PendingIncoming => view! { <span style="color:var(--accent); font-size:12px;">"Onay Bekliyor"</span> }.into_any(),
+                                FriendState::Blocked => view! { <span style="color:var(--danger); font-size:12px;">"Engellendi"</span> }.into_any(),
+                            }}
+                        </div>
+                    </div>
+                }
+            }).collect_view()}
+        </div>
+    }
+}

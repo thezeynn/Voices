@@ -1,0 +1,308 @@
+use sqlx::PgPool;
+use uuid::Uuid;
+use voices_shared::{
+    ChannelDto, CreateChannelRequest, CreateGroupRequest, GroupDetailDto, GroupDto, GroupRole,
+    TransferOwnershipRequest, UpdateGroupRequest, UpdateMemberRoleRequest, WsEvent,
+};
+
+use crate::error::{AppError, AppResult};
+use crate::groups::repositories;
+use crate::notifications::services as notif_service;
+use crate::users::repositories as user_repo;
+use crate::AppState;
+
+pub async fn list_groups(db: &PgPool, user_id: Uuid) -> AppResult<Vec<GroupDto>> {
+    repositories::list_user_groups(db, user_id).await
+}
+
+pub async fn create_group(
+    state: &AppState,
+    owner_id: Uuid,
+    req: CreateGroupRequest,
+) -> AppResult<GroupDetailDto> {
+    let name = req.name.trim();
+    let description = req.description.unwrap_or_default().trim().to_string();
+
+    let group_id =
+        repositories::create_group_tx(&state.db, owner_id, name, &description, &req.member_ids)
+            .await?;
+
+    let detail = repositories::get_group_detail(&state.db, owner_id, group_id).await?;
+
+    for &member_id in &req.member_ids {
+        if member_id != owner_id {
+            if let Ok(member_group) = repositories::get_group_dto(&state.db, member_id, group_id).await {
+                state
+                    .ws_hub
+                    .send_to_user(member_id, &WsEvent::GroupCreated(member_group));
+            }
+            let _ = notif_service::create_and_push(
+                state,
+                member_id,
+                "group_invite",
+                "Added to Group",
+                &format!("You were added to group '{}'", detail.group.name),
+                Some(group_id),
+            )
+            .await;
+        }
+    }
+
+    Ok(detail)
+}
+
+pub async fn get_group_detail(
+    db: &PgPool,
+    user_id: Uuid,
+    group_id: Uuid,
+) -> AppResult<GroupDetailDto> {
+    repositories::ensure_group_member(db, group_id, user_id).await?;
+    repositories::get_group_detail(db, user_id, group_id).await
+}
+
+pub async fn update_group(
+    db: &PgPool,
+    user_id: Uuid,
+    group_id: Uuid,
+    req: UpdateGroupRequest,
+) -> AppResult<GroupDto> {
+    let role = repositories::get_member_role(db, group_id, user_id).await?;
+    if !matches!(role, GroupRole::Owner | GroupRole::Admin) {
+        return Err(AppError::Forbidden(
+            "Only group owner or admins can edit group information".into(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE groups SET name = COALESCE($2, name), description = COALESCE($3, description), updated_at = NOW() WHERE id = $1",
+    )
+    .bind(group_id)
+    .bind(req.name.as_deref().map(str::trim))
+    .bind(req.description.as_deref().map(str::trim))
+    .execute(db)
+    .await?;
+
+    repositories::get_group_dto(db, user_id, group_id).await
+}
+
+pub async fn delete_group(state: &AppState, user_id: Uuid, group_id: Uuid) -> AppResult<()> {
+    let role = repositories::get_member_role(&state.db, group_id, user_id).await?;
+    if role != GroupRole::Owner {
+        return Err(AppError::Forbidden(
+            "Only the group owner can delete the group".into(),
+        ));
+    }
+    let members = repositories::list_group_member_ids(&state.db, group_id).await?;
+    sqlx::query("DELETE FROM groups WHERE id = $1")
+        .bind(group_id)
+        .execute(&state.db)
+        .await?;
+    state
+        .ws_hub
+        .send_to_users(&members, &WsEvent::GroupDeleted { group_id });
+    Ok(())
+}
+
+pub async fn add_member(
+    state: &AppState,
+    actor_id: Uuid,
+    group_id: Uuid,
+    target_user_id: Uuid,
+) -> AppResult<()> {
+    let perms = repositories::get_member_perms(&state.db, group_id, actor_id).await?;
+    if !matches!(perms.role, GroupRole::Owner | GroupRole::Admin) && !perms.can_invite_members {
+        return Err(AppError::Forbidden(
+            "You do not have permission to add members".into(),
+        ));
+    }
+
+    repositories::insert_group_member(&state.db, group_id, target_user_id).await?;
+    let user = user_repo::get_user_summary(&state.db, target_user_id, false).await?;
+    let members = repositories::list_group_member_ids(&state.db, group_id).await?;
+    state.ws_hub.send_to_users(
+        &members,
+        &WsEvent::GroupMemberAdded { group_id, user },
+    );
+
+    if let Ok(group_dto) = repositories::get_group_dto(&state.db, target_user_id, group_id).await {
+        state
+            .ws_hub
+            .send_to_user(target_user_id, &WsEvent::GroupCreated(group_dto.clone()));
+        let _ = notif_service::create_and_push(
+            state,
+            target_user_id,
+            "group_invite",
+            "Added to Group",
+            &format!("You were added to '{}'", group_dto.name),
+            Some(group_id),
+        )
+        .await;
+    }
+
+    Ok(())
+}
+
+pub async fn update_member_role(
+    db: &PgPool,
+    actor_id: Uuid,
+    group_id: Uuid,
+    target_user_id: Uuid,
+    req: UpdateMemberRoleRequest,
+) -> AppResult<()> {
+    let actor_role = repositories::get_member_role(db, group_id, actor_id).await?;
+    if actor_role != GroupRole::Owner {
+        return Err(AppError::Forbidden(
+            "Only the group owner can change member roles".into(),
+        ));
+    }
+    if req.role == GroupRole::Owner {
+        return Err(AppError::BadRequest(
+            "Use transfer-ownership to assign a new owner".into(),
+        ));
+    }
+    if actor_id == target_user_id {
+        return Err(AppError::BadRequest("Cannot change your own owner role".into()));
+    }
+
+    let is_admin = req.role == GroupRole::Admin;
+    sqlx::query(
+        r#"
+        UPDATE group_members
+        SET role = $3,
+            can_manage_channels = COALESCE($4, $6),
+            can_invite_members = COALESCE($5, $6),
+            can_remove_members = COALESCE($7, $6)
+        WHERE group_id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(group_id)
+    .bind(target_user_id)
+    .bind(req.role.as_str())
+    .bind(req.can_manage_channels)
+    .bind(req.can_invite_members)
+    .bind(is_admin)
+    .bind(req.can_remove_members)
+    .execute(db)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn remove_member(
+    state: &AppState,
+    actor_id: Uuid,
+    group_id: Uuid,
+    target_user_id: Uuid,
+) -> AppResult<()> {
+    let target_role = repositories::get_member_role(&state.db, group_id, target_user_id).await?;
+    if target_role == GroupRole::Owner {
+        return Err(AppError::BadRequest(
+            "Group owner cannot leave or be removed; transfer ownership or delete the group".into(),
+        ));
+    }
+
+    if actor_id != target_user_id {
+        let perms = repositories::get_member_perms(&state.db, group_id, actor_id).await?;
+        if !matches!(perms.role, GroupRole::Owner | GroupRole::Admin) && !perms.can_remove_members {
+            return Err(AppError::Forbidden(
+                "You do not have permission to remove members".into(),
+            ));
+        }
+        if perms.role == GroupRole::Admin && target_role == GroupRole::Admin {
+            return Err(AppError::Forbidden(
+                "Admins cannot remove other admins".into(),
+            ));
+        }
+    }
+
+    let members = repositories::list_group_member_ids(&state.db, group_id).await?;
+    sqlx::query("DELETE FROM group_members WHERE group_id = $1 AND user_id = $2")
+        .bind(group_id)
+        .bind(target_user_id)
+        .execute(&state.db)
+        .await?;
+
+    state.ws_hub.send_to_users(
+        &members,
+        &WsEvent::GroupMemberRemoved {
+            group_id,
+            user_id: target_user_id,
+        },
+    );
+    Ok(())
+}
+
+pub async fn transfer_ownership(
+    db: &PgPool,
+    actor_id: Uuid,
+    group_id: Uuid,
+    new_owner_id: Uuid,
+) -> AppResult<()> {
+    let actor_role = repositories::get_member_role(db, group_id, actor_id).await?;
+    if actor_role != GroupRole::Owner {
+        return Err(AppError::Forbidden(
+            "Only the current owner can transfer ownership".into(),
+        ));
+    }
+    repositories::ensure_group_member(db, group_id, new_owner_id).await?;
+
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE groups SET owner_id = $2, updated_at = NOW() WHERE id = $1")
+        .bind(group_id)
+        .bind(new_owner_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE group_members SET role = 'admin', can_manage_channels = TRUE, can_invite_members = TRUE, can_remove_members = TRUE WHERE group_id = $1 AND user_id = $2",
+    )
+    .bind(group_id)
+    .bind(actor_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE group_members SET role = 'owner', can_manage_channels = TRUE, can_invite_members = TRUE, can_remove_members = TRUE WHERE group_id = $1 AND user_id = $2",
+    )
+    .bind(group_id)
+    .bind(new_owner_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn create_channel(
+    state: &AppState,
+    actor_id: Uuid,
+    group_id: Uuid,
+    req: CreateChannelRequest,
+) -> AppResult<ChannelDto> {
+    let perms = repositories::get_member_perms(&state.db, group_id, actor_id).await?;
+    if !matches!(perms.role, GroupRole::Owner | GroupRole::Admin) && !perms.can_manage_channels {
+        return Err(AppError::Forbidden(
+            "You do not have permission to create channels".into(),
+        ));
+    }
+
+    let name = req.name.trim().to_lowercase().replace(' ', "-");
+    let topic = req.topic.unwrap_or_default().trim().to_string();
+    let channel_id = repositories::insert_channel(
+        &state.db,
+        group_id,
+        &name,
+        &topic,
+        req.channel_type.as_str(),
+        req.is_private.unwrap_or(false),
+    )
+    .await?;
+
+    let dto = repositories::get_channel_dto(&state.db, channel_id, actor_id).await?;
+    let members = repositories::list_group_member_ids(&state.db, group_id).await?;
+    state
+        .ws_hub
+        .send_to_users(&members, &WsEvent::ChannelCreated(dto.clone()));
+
+    Ok(dto)
+}
+
+#[allow(dead_code)]
+fn _unused_check(_: TransferOwnershipRequest) {}

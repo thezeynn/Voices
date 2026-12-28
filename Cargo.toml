@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "shared",
+    "backend",
+    "frontend",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Voices Contributors"]
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.11", features = ["v4", "serde", "js"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+validator = { version = "0.19", features = ["derive"] }
