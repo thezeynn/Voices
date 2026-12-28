@@ -8,7 +8,8 @@ use crate::screens::auth_screens::AuthScreens;
 use crate::screens::chat_view::ChatView;
 use crate::screens::friends_screens::{FriendsView, UserSearchView};
 use crate::screens::groups_screens::{
-    join_voice_channel, leave_voice_channel, GroupCreateView, GroupManageView, VoiceChannelView,
+    join_dm_call, join_voice_channel, leave_dm_call, leave_voice_channel, GroupCreateView,
+    GroupManageView, VoiceChannelView,
 };
 use crate::screens::settings_screens::{NotificationsView, ProfileView, SettingsView};
 use crate::state::{apply_theme, AppStore, MainScreen};
@@ -359,6 +360,19 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             </span>
                         </button>
                         <button
+                            class=move || if matches!(store.main_screen.get(), MainScreen::DirectMessages | MainScreen::DirectMessage(_)) { "nav-item active" } else { "nav-item" }
+                            on:click=move |_| store.main_screen.set(MainScreen::DirectMessages)
+                        >
+                            <span class="nav-label">
+                                <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H6l-3.5 2.5V4.5a1 1 0 0 1 1-1z"/></svg>
+                                "Mesajlar"
+                            </span>
+                            {move || {
+                                let unread: i64 = store.conversations.get().iter().map(|c| c.unread_count).sum();
+                                (unread > 0).then(|| view! { <span class="badge">{unread}</span> })
+                            }}
+                        </button>
+                        <button
                             class=move || if store.main_screen.get() == MainScreen::Notifications { "nav-item active" } else { "nav-item" }
                             on:click=move |_| store.main_screen.set(MainScreen::Notifications)
                         >
@@ -372,24 +386,6 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             }}
                         </button>
                     </div>
-
-                    <div class="nav-section-title">
-                        <span>"Direkt Mesajlar"</span>
-                    </div>
-                    {move || store.conversations.get().into_iter().map(|c| {
-                        let cid = c.id;
-                        let st_class = format!("status-dot status-{}", c.peer.status.as_str());
-                        let is_active = store.main_screen.get() == MainScreen::DirectMessage(cid);
-                        view! {
-                            <button class=if is_active { "nav-item active" } else { "nav-item" } on:click=move |_| open_dm(cid)>
-                                <span style="display:flex; align-items:center; gap:8px; min-width:0;">
-                                    <span class=st_class></span>
-                                    <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{c.peer.display_name}</span>
-                                </span>
-                                {(c.unread_count > 0).then(|| view! { <span class="badge">{c.unread_count}</span> })}
-                            </button>
-                        }
-                    }).collect_view()}
 
                     <div class="nav-section-title">
                         <span>"Gruplar"</span>
@@ -486,6 +482,72 @@ fn MainShell(store: AppStore) -> impl IntoView {
                     }}
                 </div>
 
+                {move || store.incoming_call.get().map(|(cid, caller)| view! {
+                    <div class="voice-bar" style="background:rgba(34, 255, 102, 0.12); border-top:1px solid var(--accent);">
+                        <div style="font-size:12px; font-weight:600; color:var(--accent);">
+                            {format!("{} seni arıyor...", caller.display_name)}
+                        </div>
+                        <div style="display:flex; gap:6px; margin-top:4px;">
+                            <button class="btn btn-primary btn-sm" style="flex:1;" on:click=move |_| {
+                                store.main_screen.set(MainScreen::DirectMessage(cid));
+                                join_dm_call(store, cid);
+                            }>"Katıl"</button>
+                            <button class="btn btn-danger btn-sm" style="flex:1;" on:click=move |_| {
+                                store.incoming_call.set(None);
+                            }>"Reddet"</button>
+                        </div>
+                    </div>
+                })}
+
+                {move || store.active_dm_call.get().map(|dm_cid| view! {
+                    <div class="voice-bar">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                            <div style="min-width:0;">
+                                <div style="font-size:12px; font-weight:600; color:var(--success); display:flex; align-items:center; gap:6px;">
+                                    <span class="status-dot status-online"></span>
+                                    <span>"Sesli Arama"</span>
+                                </div>
+                                <div style="font-size:11px; color:var(--text-secondary);">
+                                    {move || store.voice_status.get()}
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:4px;">
+                                <button
+                                    class=move || if store.voice_muted.get() { "icon-btn danger" } else { "icon-btn" }
+                                    title=move || if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
+                                    on:click=move |_| {
+                                        let next = !store.voice_muted.get();
+                                        store.voice_muted.set(next);
+                                        spawn_local(async move {
+                                            let _ = voice_bridge::setMuted(next).await;
+                                        });
+                                    }
+                                >
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3 8a5 5 0 0 0 10 0"/><path d="M8 13v2"/></svg>
+                                </button>
+                                <button
+                                    class=move || if store.voice_deafened.get() { "icon-btn danger" } else { "icon-btn" }
+                                    title=move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }
+                                    on:click=move |_| {
+                                        let next = !store.voice_deafened.get();
+                                        store.voice_deafened.set(next);
+                                        voice_bridge::setDeafened(next);
+                                    }
+                                >
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9V8a5 5 0 0 1 10 0v1"/><rect x="2" y="9" width="2.5" height="4" rx="1"/><rect x="11.5" y="9" width="2.5" height="4" rx="1"/></svg>
+                                </button>
+                                <button
+                                    class="icon-btn danger"
+                                    title="Aramayı Bitir"
+                                    on:click=move |_| leave_dm_call(store, dm_cid)
+                                >
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3l10 10M13 3L3 13"/></svg>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                })}
+
                 {move || store.active_voice_channel.get().map(|vc_id| view! {
                     <div class="voice-bar">
                         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
@@ -574,6 +636,31 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             <path d="M8 1.5v1.4M8 13.1v1.4M2.9 3.9l1 1M12.1 12.1l1 1M1.5 8h1.4M13.1 8h1.4M2.9 12.1l1-1M12.1 3.9l1-1"/>
                         </svg>
                     </button>
+                    <button
+                        class="icon-btn ghost"
+                        title="Hesaptan Çıkış Yap"
+                        style="color:var(--danger);"
+                        on:click=move |_| {
+                            if let Some(vc_id) = store.active_voice_channel.get_untracked() {
+                                leave_voice_channel(store, vc_id);
+                            }
+                            spawn_local(async move {
+                                let _ = api::logout().await;
+                                store.current_user.set(None);
+                                store.active_group.set(None);
+                                store.groups.set(vec![]);
+                                store.conversations.set(vec![]);
+                                store.messages.set(vec![]);
+                                store.main_screen.set(MainScreen::Dashboard);
+                            });
+                        }
+                    >
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                            <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
+                            <path d="M10.5 5L13.5 8l-3 3"/>
+                            <line x1="6" y1="8" x2="13.5" y2="8"/>
+                        </svg>
+                    </button>
                 </div>
             </aside>
 
@@ -585,6 +672,58 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         view! { <FriendsView store=store /> }.into_any()
                     }
                     MainScreen::UserSearch => view! { <UserSearchView store=store /> }.into_any(),
+                    MainScreen::DirectMessages => view! {
+                        <div class="center-header">
+                            <strong>"Direkt Mesajlar"</strong>
+                            <button class="btn btn-primary btn-sm" on:click=move |_| store.main_screen.set(MainScreen::FriendsAll)>
+                                "Yeni Sohbet"
+                            </button>
+                        </div>
+                        <div class="center-body">
+                            {move || {
+                                let convs = store.conversations.get();
+                                if convs.is_empty() {
+                                    view! {
+                                        <div class="card">
+                                            <p style="color:var(--text-secondary);">"Henüz direkt mesaj sohbetin yok. Arkadaşlar sekmesinden bir arkadaşına mesaj gönderebilirsin."</p>
+                                        </div>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <div class="card" style="display:flex; flex-direction:column; gap:6px;">
+                                            {convs.into_iter().map(|c| {
+                                                let cid = c.id;
+                                                let st_class = format!("status-dot status-{}", c.peer.status.as_str());
+                                                let initial = c.peer.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                                let avatar = c.peer.avatar_url.map(|u| api::resolve_media_url(&u));
+                                                view! {
+                                                    <div class="list-row" style="cursor:pointer;" on:click=move |_| open_dm(cid)>
+                                                        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                                                            <div class="avatar sm">
+                                                                {match avatar {
+                                                                    Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                    None => view! { <span>{initial}</span> }.into_any(),
+                                                                }}
+                                                            </div>
+                                                            <span class=st_class></span>
+                                                            <div style="min-width:0;">
+                                                                <strong>{c.peer.display_name}</strong>
+                                                                <span style="color:var(--text-secondary); margin-left:8px; font-size:12px;">{format!("@{}", c.peer.username)}</span>
+                                                            </div>
+                                                        </div>
+                                                        <div style="display:flex; align-items:center; gap:8px;">
+                                                            {(c.unread_count > 0).then(|| view! { <span class="badge">{c.unread_count}</span> })}
+                                                            <span class="btn btn-surface btn-sm">"Sohbeti Aç"</span>
+                                                        </div>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_any()
+                                }
+                            }}
+                        </div>
+                    }.into_any(),
                     MainScreen::DirectMessage(cid) => {
                         let title = Signal::derive(move || {
                             store.conversations.get().into_iter().find(|c| c.id == cid).map(|c| c.peer.display_name).unwrap_or_else(|| "Direkt Mesaj".into())

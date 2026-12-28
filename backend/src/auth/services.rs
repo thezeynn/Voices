@@ -253,3 +253,144 @@ pub struct SessionRow {
     pub last_used_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
+
+fn google_oauth_config() -> AppResult<(String, String, String)> {
+    let client_id = std::env::var("GOOGLE_CLIENT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "Google ile giriş henüz sunucuda yapılandırılmamış (GOOGLE_CLIENT_ID eksik)".into(),
+            )
+        })?;
+    let client_secret = std::env::var("GOOGLE_CLIENT_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "Google ile giriş henüz sunucuda yapılandırılmamış (GOOGLE_CLIENT_SECRET eksik)"
+                    .into(),
+            )
+        })?;
+    let redirect_uri = std::env::var("GOOGLE_REDIRECT_URI")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://voices-jhph.onrender.com/api/v1/auth/google/callback".into());
+    Ok((client_id, client_secret, redirect_uri))
+}
+
+pub fn build_google_auth_url(state: &AppState) -> AppResult<(String, String)> {
+    let (client_id, _, redirect_uri) = google_oauth_config()?;
+    let oauth_state = Uuid::new_v4().to_string();
+    state.oauth_states.insert(oauth_state.clone(), None);
+
+    let mut url = reqwest::Url::parse("https://accounts.google.com/o/oauth2/v2/auth")
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    url.query_pairs_mut()
+        .append_pair("client_id", &client_id)
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("scope", "openid email profile")
+        .append_pair("state", &oauth_state)
+        .append_pair("prompt", "select_account");
+    Ok((url.to_string(), oauth_state))
+}
+
+#[derive(serde::Deserialize)]
+struct GoogleTokenResp {
+    access_token: String,
+}
+
+#[derive(serde::Deserialize)]
+struct GoogleUserInfo {
+    email: String,
+    name: Option<String>,
+    picture: Option<String>,
+}
+
+pub async fn complete_google_oauth(
+    state: &AppState,
+    code: &str,
+    oauth_state: &str,
+) -> AppResult<()> {
+    if !state.oauth_states.contains_key(oauth_state) {
+        return Err(AppError::BadRequest("Invalid or expired OAuth state".into()));
+    }
+    let (client_id, client_secret, redirect_uri) = google_oauth_config()?;
+    let client = reqwest::Client::new();
+
+    let token_resp: GoogleTokenResp = client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("code", code),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("grant_type", "authorization_code"),
+        ])
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Google token request failed: {e}")))?
+        .json()
+        .await
+        .map_err(|e| AppError::Internal(format!("Google token parse failed: {e}")))?;
+
+    let info: GoogleUserInfo = client
+        .get("https://www.googleapis.com/oauth2/v2/userinfo")
+        .bearer_auth(&token_resp.access_token)
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Google userinfo failed: {e}")))?
+        .json()
+        .await
+        .map_err(|e| AppError::Internal(format!("Google userinfo parse failed: {e}")))?;
+
+    let email = info.email.trim().to_lowercase();
+    let existing = repositories::find_user_by_username_or_email(&state.db, &email).await?;
+    let (user_id, username) = if let Some(u) = existing {
+        (u.id, u.username)
+    } else {
+        let raw_prefix: String = email
+            .split('@')
+            .next()
+            .unwrap_or("user")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(20)
+            .collect();
+        let base = if raw_prefix.len() < 3 {
+            format!("user_{raw_prefix}")
+        } else {
+            raw_prefix
+        };
+        let mut candidate = base.clone();
+        let mut suffix = 1u32;
+        while repositories::find_user_by_username_or_email(&state.db, &candidate)
+            .await?
+            .is_some()
+        {
+            candidate = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        let random_pw = generate_refresh_token();
+        let pw_hash = hash_password(&random_pw)?;
+        let display_name = info
+            .name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| candidate.clone());
+        let uid = repositories::create_user_tx(&state.db, &candidate, &email, &pw_hash, &display_name)
+            .await?;
+        if let Some(pic) = info.picture {
+            let _ = sqlx::query("UPDATE users SET avatar_url = $1 WHERE id = $2")
+                .bind(pic)
+                .bind(uid)
+                .execute(&state.db)
+                .await;
+        }
+        (uid, candidate)
+    };
+
+    let auth = create_session_response(state, user_id, &username, "Google OAuth", None, None).await?;
+    state.oauth_states.insert(oauth_state.to_string(), Some(auth));
+    Ok(())
+}

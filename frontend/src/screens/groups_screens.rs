@@ -363,6 +363,53 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
     }
 }
 
+pub fn join_dm_call(store: AppStore, conversation_id: Uuid) {
+    if store.active_dm_call.get_untracked() == Some(conversation_id) {
+        return;
+    }
+    if let Some(vc_id) = store.active_voice_channel.get_untracked() {
+        leave_voice_channel(store, vc_id);
+    }
+    store.incoming_call.set(None);
+    store.voice_status.set("Aranıyor...".into());
+    spawn_local(async move {
+        match api::join_dm_call(conversation_id).await {
+            Ok(res) => {
+                store.active_dm_call.set(Some(conversation_id));
+                let cb = Closure::<dyn FnMut(bool)>::new(move |_speaking: bool| {});
+                let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+                cb.forget();
+                match voice_bridge::join(
+                    &res.livekit_url,
+                    &res.token,
+                    &res.stun_url,
+                    &res.turn_url,
+                    &res.turn_username,
+                    &res.turn_password,
+                    &cb_fn,
+                )
+                .await
+                {
+                    Ok(_) => store.voice_status.set("Aramada".into()),
+                    Err(_) => store.voice_status.set("Bağlantı Hatası".into()),
+                }
+            }
+            Err(_) => store.voice_status.set("Bağlı değil".into()),
+        }
+    });
+}
+
+pub fn leave_dm_call(store: AppStore, conversation_id: Uuid) {
+    store.active_dm_call.set(None);
+    store.voice_status.set("Bağlı değil".into());
+    store.voice_muted.set(false);
+    store.voice_deafened.set(false);
+    spawn_local(async move {
+        let _ = voice_bridge::leave().await;
+        let _ = api::leave_dm_call(conversation_id).await;
+    });
+}
+
 pub fn join_voice_channel(
     store: AppStore,
     channel_id: Uuid,
@@ -571,16 +618,56 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                             } else {
                                 ""
                             };
+                            let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                            let avatar = p.user.avatar_url.map(|u| api::resolve_media_url(&u));
+                            let avatar_style = if p.is_speaking {
+                                "box-shadow: 0 0 0 2px var(--success);"
+                            } else {
+                                ""
+                            };
+                            let mic_style = if p.is_muted {
+                                "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
+                            } else {
+                                "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
+                            };
+                            let deaf_style = if p.is_deafened {
+                                "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
+                            } else {
+                                "display:inline-flex; align-items:center; gap:4px; color:var(--text-secondary);"
+                            };
                             view! {
                                 <div class="list-row" style=speaking_style>
-                                    <div>
-                                        <strong>{p.user.display_name}</strong>
-                                        <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", p.user.username)}</span>
+                                    <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                                        <div class="avatar sm" style=avatar_style>
+                                            {match avatar {
+                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                None => view! { <span>{initial}</span> }.into_any(),
+                                            }}
+                                        </div>
+                                        <div style="min-width:0;">
+                                            <strong>{p.user.display_name}</strong>
+                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", p.user.username)}</span>
+                                        </div>
                                     </div>
-                                    <div style="display:flex; gap:6px; font-size:12px;">
-                                        {p.is_speaking.then(|| view! { <span style="color:var(--success);">"Konuşuyor"</span> })}
-                                        {p.is_muted.then(|| view! { <span style="color:var(--danger);">"Susturulmuş"</span> })}
-                                        {p.is_deafened.then(|| view! { <span style="color:var(--warning);">"Sağırlaştırılmış"</span> })}
+                                    <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
+                                        {p.is_speaking.then(|| view! { <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span> })}
+                                        <span style=mic_style title=if p.is_muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
+                                            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                                <path d="M3 8a5 5 0 0 0 10 0"/>
+                                                <path d="M8 13v2"/>
+                                                {p.is_muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                            </svg>
+                                            {if p.is_muted { "Kapalı" } else { "Açık" }}
+                                        </span>
+                                        <span style=deaf_style title=if p.is_deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
+                                            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                                <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                                <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                                {p.is_deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                            </svg>
+                                        </span>
                                     </div>
                                 </div>
                             }

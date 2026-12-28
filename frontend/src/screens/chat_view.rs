@@ -6,7 +6,13 @@ use wasm_bindgen::JsCast;
 use web_sys::HtmlInputElement;
 
 use crate::api;
+use crate::screens::groups_screens::{join_dm_call, leave_dm_call};
 use crate::state::AppStore;
+
+fn format_local_hhmm(dt: chrono::DateTime<chrono::Utc>) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(dt.timestamp_millis() as f64));
+    format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+}
 
 #[component]
 pub fn ChatView(
@@ -160,16 +166,33 @@ pub fn ChatView(
                 <strong>{move || title.get()}</strong>
                 <span style="font-size:12.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{move || subtitle.get()}</span>
             </div>
-            <button
-                class="icon-btn ghost"
-                title="Sağ Paneli Aç/Kapat"
-                on:click=move |_| store.right_sidebar_open.update(|v| *v = !*v)
-            >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                    <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
-                    <line x1="10" y1="2.5" x2="10" y2="13.5"/>
-                </svg>
-            </button>
+            <div style="display:flex; align-items:center; gap:6px;">
+                {conversation_id.map(|cid| view! {
+                    <button
+                        class=move || if store.active_dm_call.get() == Some(cid) { "btn btn-danger btn-sm" } else { "btn btn-primary btn-sm" }
+                        title="Sesli Arama"
+                        on:click=move |_| {
+                            if store.active_dm_call.get_untracked() == Some(cid) {
+                                leave_dm_call(store, cid);
+                            } else {
+                                join_dm_call(store, cid);
+                            }
+                        }
+                    >
+                        {move || if store.active_dm_call.get() == Some(cid) { "Aramayı Bitir" } else { "Sesli Ara" }}
+                    </button>
+                })}
+                <button
+                    class="icon-btn ghost"
+                    title="Sağ Paneli Aç/Kapat"
+                    on:click=move |_| store.right_sidebar_open.update(|v| *v = !*v)
+                >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+                        <line x1="10" y1="2.5" x2="10" y2="13.5"/>
+                    </svg>
+                </button>
+            </div>
         </div>
 
         <div class="center-body" on:dragover=move |ev: web_sys::DragEvent| ev.prevent_default() on:drop=on_drop>
@@ -177,14 +200,33 @@ pub fn ChatView(
             <div class="message-list">
                 {move || {
                     let me_id = store.current_user.get().map(|u| u.id);
-                    store.messages.get().into_iter().map(|msg| {
+                    let all_msgs = store.messages.get();
+                    all_msgs.iter().cloned().map(|msg| {
                         let msg_id = msg.id;
                         let is_mine = Some(msg.sender.id) == me_id;
                         let initial = msg.sender.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                         let avatar = msg.sender.avatar_url.clone().map(|u| api::resolve_media_url(&u));
-                        let time_str = msg.created_at.format("%H:%M").to_string();
+                        let time_str = format_local_hhmm(msg.created_at);
                         let is_deleted = msg.deleted_at.is_some();
                         let orig_content = msg.content.clone();
+                        let reply_preview = msg.reply_to_id.map(|rid| {
+                            all_msgs
+                                .iter()
+                                .find(|m| m.id == rid)
+                                .map(|target| {
+                                    let snippet: String = if target.deleted_at.is_some() {
+                                        "[Silinmiş mesaj]".into()
+                                    } else if target.content.chars().count() > 60 {
+                                        format!("{}...", target.content.chars().take(60).collect::<String>())
+                                    } else if target.content.is_empty() {
+                                        "[Ek]".into()
+                                    } else {
+                                        target.content.clone()
+                                    };
+                                    (target.sender.display_name.clone(), snippet)
+                                })
+                                .unwrap_or_else(|| ("Mesaj".to_string(), "Yanıtlanan mesaj".to_string()))
+                        });
 
                         view! {
                             <div class="message-row">
@@ -195,6 +237,12 @@ pub fn ChatView(
                                     }}
                                 </div>
                                 <div style="flex:1; min-width:0;">
+                                    {reply_preview.map(|(author, snippet)| view! {
+                                        <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-secondary); margin-bottom:3px; padding:3px 8px; border-left:2px solid var(--accent); background:var(--accent-soft); border-radius:4px;">
+                                            <span style="color:var(--accent); font-weight:600;">{format!("↳ @{author}:")}</span>
+                                            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{snippet}</span>
+                                        </div>
+                                    })}
                                     <div class="message-meta">
                                         <span class="message-author">{msg.sender.display_name}</span>
                                         <span class="message-time">{time_str}</span>
@@ -339,11 +387,17 @@ pub fn ChatView(
         </div>
 
         <form class="composer-wrap" on:submit=send>
-            {move || reply_to.get().map(|_| view! {
-                <div style="font-size:12px; color:var(--accent); margin-bottom:6px; display:flex; justify-content:space-between;">
-                    <span>"Mesaja yanıt veriliyor"</span>
-                    <button type="button" on:click=move |_| reply_to.set(None)>"İptal"</button>
-                </div>
+            {move || reply_to.get().map(|rid| {
+                let target_info = store.messages.get().into_iter().find(|m| m.id == rid).map(|m| {
+                    let preview: String = m.content.chars().take(48).collect();
+                    format!("@{} yanıtlanıyor: {}", m.sender.display_name, preview)
+                }).unwrap_or_else(|| "Mesaja yanıt veriliyor".to_string());
+                view! {
+                    <div style="font-size:12px; color:var(--accent); margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; padding:4px 8px; background:var(--accent-soft); border-radius:6px;">
+                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{target_info}</span>
+                        <button type="button" style="font-weight:700;" on:click=move |_| reply_to.set(None)>"İptal"</button>
+                    </div>
+                }
             })}
             {move || uploading.get().then(|| view! {
                 <div style="font-size:12px; color:var(--accent); margin-bottom:6px;">"Dosya yükleniyor..."</div>

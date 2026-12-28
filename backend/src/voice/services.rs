@@ -274,3 +274,86 @@ async fn fetch_active_participants(
     }
     Ok(out)
 }
+
+async fn get_dm_peer_id(db: &PgPool, conversation_id: Uuid, user_id: Uuid) -> AppResult<Uuid> {
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM conversation_members WHERE conversation_id = $1",
+    )
+    .bind(conversation_id)
+    .fetch_all(db)
+    .await?;
+
+    if !members.contains(&user_id) {
+        return Err(AppError::Forbidden(
+            "You are not a member of this conversation".into(),
+        ));
+    }
+    let peer_id = members
+        .into_iter()
+        .find(|&id| id != user_id)
+        .unwrap_or(user_id);
+    Ok(peer_id)
+}
+
+pub async fn join_dm_call(
+    state: &AppState,
+    user_id: Uuid,
+    conversation_id: Uuid,
+) -> AppResult<JoinVoiceResponse> {
+    let peer_id = get_dm_peer_id(&state.db, conversation_id, user_id).await?;
+    let room_name = format!("voices-dm-{conversation_id}");
+    let user = user_repo::get_user_summary(&state.db, user_id, false).await?;
+    let token = generate_livekit_token(
+        &state.config.livekit_api_key,
+        &state.config.livekit_api_secret,
+        user_id,
+        &user.display_name,
+        &room_name,
+    )?;
+
+    if peer_id != user_id {
+        state.ws_hub.send_to_user(
+            peer_id,
+            &WsEvent::IncomingCall {
+                conversation_id,
+                caller: user.clone(),
+            },
+        );
+    }
+
+    Ok(JoinVoiceResponse {
+        channel_id: conversation_id,
+        livekit_url: state.config.livekit_public_url.clone(),
+        livekit_room: room_name,
+        token,
+        stun_url: state.config.stun_url.clone(),
+        turn_url: state.config.turn_url.clone(),
+        turn_username: state.config.turn_username.clone(),
+        turn_password: state.config.turn_password.clone(),
+        participants: vec![VoiceParticipantDto {
+            user,
+            is_muted: false,
+            is_deafened: false,
+            is_speaking: false,
+            joined_at: Utc::now(),
+        }],
+    })
+}
+
+pub async fn leave_dm_call(
+    state: &AppState,
+    user_id: Uuid,
+    conversation_id: Uuid,
+) -> AppResult<()> {
+    let peer_id = get_dm_peer_id(&state.db, conversation_id, user_id).await?;
+    if peer_id != user_id {
+        state.ws_hub.send_to_user(
+            peer_id,
+            &WsEvent::CallEnded {
+                conversation_id,
+                user_id,
+            },
+        );
+    }
+    Ok(())
+}

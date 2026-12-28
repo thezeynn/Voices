@@ -300,6 +300,24 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 });
             }
         }
+        WsEvent::IncomingCall {
+            conversation_id,
+            caller,
+        } => {
+            if store.active_dm_call.get_untracked() != Some(conversation_id) {
+                store.incoming_call.set(Some((conversation_id, caller)));
+            }
+        }
+        WsEvent::CallEnded { conversation_id, .. } => {
+            if store
+                .incoming_call
+                .get_untracked()
+                .map(|(cid, _)| cid == conversation_id)
+                .unwrap_or(false)
+            {
+                store.incoming_call.set(None);
+            }
+        }
         _ => {}
     }
 }

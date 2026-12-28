@@ -45,3 +45,21 @@ pub async fn list_participants(
     let list = services::list_participants(&state.db, auth.user_id, channel_id).await?;
     Ok(Json(list))
 }
+
+pub async fn join_dm_call(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+) -> AppResult<Json<JoinVoiceResponse>> {
+    let res = services::join_dm_call(&state, auth.user_id, conversation_id).await?;
+    Ok(Json(res))
+}
+
+pub async fn leave_dm_call(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(conversation_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    services::leave_dm_call(&state, auth.user_id, conversation_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

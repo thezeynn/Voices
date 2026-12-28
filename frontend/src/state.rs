@@ -21,6 +21,7 @@ pub enum MainScreen {
     FriendsIncoming,
     FriendsOutgoing,
     UserSearch,
+    DirectMessages,
     DirectMessage(Uuid),
     GroupCreate,
     GroupManage(Uuid),
@@ -54,6 +55,8 @@ pub struct AppStore {
 
     // Active Voice State
     pub active_voice_channel: RwSignal<Option<Uuid>>,
+    pub active_dm_call: RwSignal<Option<Uuid>>,
+    pub incoming_call: RwSignal<Option<(Uuid, UserSummary)>>,
     pub voice_participants: RwSignal<Vec<VoiceParticipantDto>>,
     pub voice_muted: RwSignal<bool>,
     pub voice_deafened: RwSignal<bool>,
@@ -83,6 +86,8 @@ impl AppStore {
             settings: RwSignal::new(None),
             typing_indicator: RwSignal::new(None),
             active_voice_channel: RwSignal::new(None),
+            active_dm_call: RwSignal::new(None),
+            incoming_call: RwSignal::new(None),
             voice_participants: RwSignal::new(vec![]),
             voice_muted: RwSignal::new(false),
             voice_deafened: RwSignal::new(false),

@@ -271,6 +271,31 @@ pub async fn revoke_session(id: Uuid) -> Result<(), String> {
     delete_req(&format!("/auth/sessions/{id}")).await
 }
 
+#[derive(serde::Deserialize)]
+pub struct GoogleUrlResponse {
+    pub url: String,
+    pub state: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct GooglePollResponse {
+    pub ready: bool,
+    pub auth: Option<AuthResponse>,
+}
+
+pub async fn get_google_auth_url() -> Result<GoogleUrlResponse, String> {
+    get_json("/auth/google/url").await
+}
+
+pub async fn poll_google_auth(state: &str) -> Result<Option<AuthResponse>, String> {
+    let res: GooglePollResponse = get_json(&format!("/auth/google/poll?state={state}")).await?;
+    if let Some(auth) = res.auth {
+        save_tokens(&auth.access_token, &auth.refresh_token);
+        return Ok(Some(auth));
+    }
+    Ok(None)
+}
+
 // --- Users ---
 pub async fn get_me() -> Result<UserSummary, String> {
     get_json("/users/me").await
@@ -511,6 +536,14 @@ pub async fn update_voice_state(
 
 pub async fn list_voice_participants(channel_id: Uuid) -> Result<Vec<VoiceParticipantDto>, String> {
     get_json(&format!("/voice/channels/{channel_id}/participants")).await
+}
+
+pub async fn join_dm_call(conversation_id: Uuid) -> Result<JoinVoiceResponse, String> {
+    post_json(&format!("/voice/dm/{conversation_id}/join"), &serde_json::json!({})).await
+}
+
+pub async fn leave_dm_call(conversation_id: Uuid) -> Result<(), String> {
+    post_empty_res(&format!("/voice/dm/{conversation_id}/leave")).await
 }
 
 // --- Notifications & Presence ---

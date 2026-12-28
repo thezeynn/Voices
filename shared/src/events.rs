@@ -106,4 +106,14 @@ pub enum WsEvent {
         is_deafened: bool,
         is_speaking: bool,
     },
+    #[serde(rename = "voice.incoming_call")]
+    IncomingCall {
+        conversation_id: Uuid,
+        caller: UserSummary,
+    },
+    #[serde(rename = "voice.call_ended")]
+    CallEnded {
+        conversation_id: Uuid,
+        user_id: Uuid,
+    },
 }

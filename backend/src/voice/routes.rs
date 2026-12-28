@@ -13,4 +13,6 @@ pub fn router() -> Router<AppState> {
             "/channels/{channel_id}/participants",
             get(handlers::list_participants),
         )
+        .route("/dm/{conversation_id}/join", post(handlers::join_dm_call))
+        .route("/dm/{conversation_id}/leave", post(handlers::leave_dm_call))
 }

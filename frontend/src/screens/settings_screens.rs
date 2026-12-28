@@ -9,6 +9,43 @@ use web_sys::HtmlInputElement;
 use crate::api;
 use crate::state::{apply_theme, AppStore, MainScreen};
 
+fn sync_user_everywhere(store: AppStore, u: voices_shared::UserSummary) {
+    let uid = u.id;
+    store.current_user.set(Some(u.clone()));
+    store.active_group.update(|ag| {
+        if let Some(detail) = ag {
+            for m in &mut detail.members {
+                if m.user.id == uid {
+                    m.user = u.clone();
+                }
+            }
+        }
+    });
+    store.group_cache.update(|cache| {
+        for detail in cache.values_mut() {
+            for m in &mut detail.members {
+                if m.user.id == uid {
+                    m.user = u.clone();
+                }
+            }
+        }
+    });
+    store.voice_participants.update(|parts| {
+        for p in parts {
+            if p.user.id == uid {
+                p.user = u.clone();
+            }
+        }
+    });
+    store.messages.update(|msgs| {
+        for m in msgs {
+            if m.sender.id == uid {
+                m.sender = u.clone();
+            }
+        }
+    });
+}
+
 #[component]
 pub fn ProfileView(store: AppStore) -> impl IntoView {
     let display_name = RwSignal::new(String::new());
@@ -39,7 +76,7 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
             spawn_local(async move {
                 match api::upload_avatar(file).await {
                     Ok(user) => {
-                        store.current_user.set(Some(user));
+                        sync_user_everywhere(store, user);
                         status.set(Some("Profil resmi güncellendi".into()));
                     }
                     Err(e) => error.set(Some(e)),
@@ -106,7 +143,7 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
                     spawn_local(async move {
                         match api::update_profile(req).await {
                             Ok(u) => {
-                                store.current_user.set(Some(u));
+                                sync_user_everywhere(store, u);
                                 status.set(Some("Profil kaydedildi".into()));
                             }
                             Err(e) => status.set(Some(e)),

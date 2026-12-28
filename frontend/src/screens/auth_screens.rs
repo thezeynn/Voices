@@ -48,6 +48,44 @@ fn LoginView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Sync +
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(Option::<String>::None);
     let loading = RwSignal::new(false);
+    let google_loading = RwSignal::new(false);
+
+    let start_google = move |_| {
+        if google_loading.get() {
+            return;
+        }
+        google_loading.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::get_google_auth_url().await {
+                Ok(res) => {
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.open_with_url_and_target(&res.url, "_blank");
+                    }
+                    for _ in 0..80 {
+                        gloo_timers::future::TimeoutFuture::new(1500).await;
+                        match api::poll_google_auth(&res.state).await {
+                            Ok(Some(auth)) => {
+                                store.current_user.set(Some(auth.user));
+                                on_authenticated();
+                                google_loading.set(false);
+                                return;
+                            }
+                            Ok(None) => continue,
+                            Err(e) => {
+                                error.set(Some(e));
+                                google_loading.set(false);
+                                return;
+                            }
+                        }
+                    }
+                    error.set(Some("Google giriş zaman aşımına uğradı.".into()));
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            google_loading.set(false);
+        });
+    };
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -106,6 +144,15 @@ fn LoginView(store: AppStore, on_authenticated: impl Fn() + Copy + Send + Sync +
             </div>
             <button class="btn btn-primary" style="width:100%;" type="submit" disabled=move || loading.get()>
                 {move || if loading.get() { "Giriş yapılıyor..." } else { "Giriş Yap" }}
+            </button>
+            <button
+                type="button"
+                class="btn btn-surface"
+                style="width:100%; margin-top:8px;"
+                disabled=move || google_loading.get()
+                on:click=start_google
+            >
+                {move || if google_loading.get() { "Google bekleniyor..." } else { "Google ile Giriş Yap" }}
             </button>
             <div style="margin-top:14px; display:flex; justify-content:space-between; font-size:13px; color:var(--text-secondary);">
                 <button type="button" on:click=move |_| store.auth_screen.set(AuthScreen::Welcome)>"Geri"</button>
