@@ -381,7 +381,7 @@ pub fn ChatView(
                                                 }
                                             }}
 
-                                            {msg.attachments.into_iter().map(|att| {
+                                            {(!is_deleted).then(|| msg.attachments.into_iter().map(|att| {
                                                 let tok = api::get_access_token().unwrap_or_default();
                                                 let base_url = api::resolve_media_url(&att.download_url);
                                                 let url = format!("{base_url}?token={tok}");
@@ -423,9 +423,9 @@ pub fn ChatView(
                                                         </div>
                                                     }.into_any()
                                                 }
-                                            }).collect_view()}
+                                            }).collect_view())}
 
-                                            {(!msg.reactions.is_empty()).then(|| view! {
+                                            {(!is_deleted && !msg.reactions.is_empty()).then(|| view! {
                                                 <div class="reaction-bar">
                                                     {msg.reactions.into_iter().map(|r| {
                                                         let emoji = r.emoji.clone();

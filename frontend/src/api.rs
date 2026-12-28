@@ -17,8 +17,14 @@ use voices_shared::{
 };
 use web_sys::FormData;
 
-pub const API_BASE: &str = "https://voices-jhph.onrender.com/api/v1";
-pub const WS_BASE: &str = "wss://voices-jhph.onrender.com/ws";
+pub const API_BASE: &str = match option_env!("VOICES_API_BASE") {
+    Some(url) => url,
+    None => "https://voices-jhph.onrender.com/api/v1",
+};
+pub const WS_BASE: &str = match option_env!("VOICES_WS_BASE") {
+    Some(url) => url,
+    None => "wss://voices-jhph.onrender.com/ws",
+};
 
 thread_local! {
     static CLOCK_OFFSET_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };

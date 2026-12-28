@@ -132,6 +132,121 @@ window.VoicesVoice = (function () {
     let isDeafened = false;
     let audioCtx = null;
     const participantAudioNodes = new Map();
+    let pttEnabled = false;
+    let pttKey = "Space";
+    let pttCallback = null;
+    let pttActiveDown = false;
+
+    function loadAudioPrefs() {
+        try {
+            const raw = localStorage.getItem("voices_audio_prefs");
+            const parsed = raw ? JSON.parse(raw) : {};
+            return {
+                pttEnabled: !!parsed.pttEnabled,
+                pttKey: parsed.pttKey || "Space",
+                noiseSuppression: parsed.noiseSuppression !== false,
+                inputDeviceId: parsed.inputDeviceId || "",
+            };
+        } catch (_) {
+            return { pttEnabled: false, pttKey: "Space", noiseSuppression: true, inputDeviceId: "" };
+        }
+    }
+
+    function saveAudioPrefs(prefs) {
+        try {
+            localStorage.setItem("voices_audio_prefs", JSON.stringify(prefs));
+        } catch (_) {}
+    }
+
+    function getAudioPrefs() {
+        return JSON.stringify(loadAudioPrefs());
+    }
+
+    function setAudioPrefs(nextPttEnabled, nextPttKey, nextNoiseSuppression, nextInputDeviceId) {
+        const prefs = {
+            pttEnabled: !!nextPttEnabled,
+            pttKey: nextPttKey || "Space",
+            noiseSuppression: !!nextNoiseSuppression,
+            inputDeviceId: nextInputDeviceId || "",
+        };
+        saveAudioPrefs(prefs);
+        pttEnabled = prefs.pttEnabled;
+        pttKey = prefs.pttKey;
+        if (!pttEnabled) {
+            pttActiveDown = false;
+        }
+    }
+
+    async function listAudioInputs() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+            return JSON.stringify([]);
+        }
+        try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const inputs = devices
+                .filter((d) => d.kind === "audioinput")
+                .map((d, idx) => ({
+                    deviceId: d.deviceId || "",
+                    label: d.label || ("Mikrofon " + (idx + 1)),
+                }));
+            return JSON.stringify(inputs);
+        } catch (_) {
+            return JSON.stringify([]);
+        }
+    }
+
+    async function setInputDevice(deviceId) {
+        const prefs = loadAudioPrefs();
+        prefs.inputDeviceId = deviceId || "";
+        saveAudioPrefs(prefs);
+        if (room && typeof room.switchActiveDevice === "function" && deviceId) {
+            await room.switchActiveDevice("audioinput", deviceId);
+        }
+    }
+
+    function isTypingTarget(target) {
+        if (!target) return false;
+        const tag = (target.tagName || "").toLowerCase();
+        return tag === "input" || tag === "textarea" || tag === "select" || !!target.isContentEditable;
+    }
+
+    window.addEventListener("keydown", (e) => {
+        if (!pttEnabled || !room || pttActiveDown) return;
+        if (isTypingTarget(e.target)) return;
+        if (e.code === pttKey) {
+            e.preventDefault();
+            pttActiveDown = true;
+            setMuted(false).catch(() => {});
+            if (typeof pttCallback === "function") pttCallback(false);
+        }
+    }, true);
+
+    window.addEventListener("keyup", (e) => {
+        if (!pttEnabled || !room || !pttActiveDown) return;
+        if (e.code === pttKey) {
+            e.preventDefault();
+            pttActiveDown = false;
+            setMuted(true).catch(() => {});
+            if (typeof pttCallback === "function") pttCallback(true);
+        }
+    }, true);
+
+    window.addEventListener("blur", () => {
+        if (pttEnabled && room && pttActiveDown) {
+            pttActiveDown = false;
+            setMuted(true).catch(() => {});
+            if (typeof pttCallback === "function") pttCallback(true);
+        }
+    });
+
+    function setPttListener(enabled, keyCode, onMuteChange) {
+        pttEnabled = !!enabled;
+        pttKey = keyCode || "Space";
+        pttCallback = typeof onMuteChange === "function" ? onMuteChange : null;
+        if (!pttEnabled) {
+            pttActiveDown = false;
+        }
+    }
 
     function loadVolumes() {
         try {
@@ -230,18 +345,26 @@ window.VoicesVoice = (function () {
             });
         }
 
+        const prefs = loadAudioPrefs();
+        pttEnabled = prefs.pttEnabled;
+        pttKey = prefs.pttKey;
+        if (pttEnabled) {
+            isMuted = true;
+        }
+
         room = new LivekitClient.Room({
             adaptiveStream: false,
             dynacast: false,
             disconnectOnPageLeave: true,
             stopLocalTrackOnUnpublish: true,
             audioCaptureDefaults: {
+                deviceId: prefs.inputDeviceId ? { exact: prefs.inputDeviceId } : undefined,
                 echoCancellation: true,
-                noiseSuppression: true,
+                noiseSuppression: prefs.noiseSuppression,
                 autoGainControl: true,
                 channelCount: 1,
                 sampleRate: 48000,
-                latency: 0.01,
+                latency: 0,
             },
             publishDefaults: {
                 audioPreset: LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : undefined,
@@ -364,5 +487,17 @@ window.VoicesVoice = (function () {
         });
     }
 
-    return { join, leave, setMuted, setDeafened, setUserVolume, getUserVolume };
+    return {
+        join,
+        leave,
+        setMuted,
+        setDeafened,
+        setUserVolume,
+        getUserVolume,
+        listAudioInputs,
+        setInputDevice,
+        getAudioPrefs,
+        setAudioPrefs,
+        setPttListener,
+    };
 })();

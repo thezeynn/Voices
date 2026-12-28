@@ -20,12 +20,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let config = AppConfig::from_env()?;
+    config.validate_for_env()?;
     tokio::fs::create_dir_all(&config.local_storage_path).await?;
 
     let pool = database::connect_and_migrate(&config.database_url).await?;
     let ws_hub = Arc::new(WsHub::new());
 
     let state = AppState::new(config.clone(), pool, ws_hub);
+    voices_backend::spawn_cleanup_task(state.clone());
     let app = build_router(state);
 
     let addr: SocketAddr = format!("{}:{}", config.app_host, config.app_port).parse()?;

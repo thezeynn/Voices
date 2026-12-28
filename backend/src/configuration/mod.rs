@@ -2,8 +2,10 @@ use std::env;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
+    pub app_env: String,
     pub app_host: String,
     pub app_port: u16,
+    pub cors_allowed_origins: Vec<String>,
     pub database_url: String,
     pub jwt_access_secret: String,
     pub jwt_refresh_secret: String,
@@ -24,12 +26,21 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Result<Self, String> {
+        let cors_allowed_origins = env::var("CORS_ALLOWED_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
         Ok(Self {
+            app_env: env::var("APP_ENV").unwrap_or_else(|_| "development".into()),
             app_host: env::var("APP_HOST").unwrap_or_else(|_| "0.0.0.0".into()),
             app_port: env::var("APP_PORT")
                 .unwrap_or_else(|_| "8080".into())
                 .parse()
                 .map_err(|e| format!("Invalid APP_PORT: {e}"))?,
+            cors_allowed_origins,
             database_url: env::var("DATABASE_URL")
                 .unwrap_or_else(|_| "postgres://voices:voices_dev_password_change_me@localhost:5432/voices".into()),
             jwt_access_secret: env::var("JWT_ACCESS_SECRET")
@@ -63,5 +74,33 @@ impl AppConfig {
             turn_password: env::var("TURN_PASSWORD")
                 .unwrap_or_else(|_| "voices_turn_password_change_me".into()),
         })
+    }
+
+    /// Rejects insecure development defaults when running in production mode.
+    pub fn validate_for_env(&self) -> Result<(), String> {
+        let is_prod = self.app_env.eq_ignore_ascii_case("production")
+            || self.app_env.eq_ignore_ascii_case("prod");
+        if !is_prod {
+            return Ok(());
+        }
+
+        if self.jwt_access_secret.starts_with("dev_") || self.jwt_access_secret.len() < 32 {
+            return Err("JWT_ACCESS_SECRET must be at least 32 non-default chars in production".into());
+        }
+        if self.jwt_refresh_secret.starts_with("dev_") || self.jwt_refresh_secret.len() < 32 {
+            return Err(
+                "JWT_REFRESH_SECRET must be at least 32 non-default chars in production".into(),
+            );
+        }
+        if self.livekit_api_secret.starts_with("secret_dev_") || self.livekit_api_secret.len() < 32
+        {
+            return Err(
+                "LIVEKIT_API_SECRET must be at least 32 non-default chars in production".into(),
+            );
+        }
+        if self.database_url.contains("voices_dev_password_change_me") {
+            return Err("DATABASE_URL must not use the default development password in production".into());
+        }
+        Ok(())
     }
 }

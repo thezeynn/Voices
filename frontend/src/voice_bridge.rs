@@ -51,4 +51,24 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
     pub fn getUserVolume(user_id: &str) -> f64;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn listAudioInputs() -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
+    pub async fn setInputDevice(device_id: &str) -> Result<(), JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn getAudioPrefs() -> String;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setAudioPrefs(
+        ptt_enabled: bool,
+        ptt_key: &str,
+        noise_suppression: bool,
+        input_device_id: &str,
+    );
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setPttListener(enabled: bool, key_code: &str, on_mute_change: &js_sys::Function);
 }

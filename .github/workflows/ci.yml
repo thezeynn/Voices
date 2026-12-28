@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  check-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust & wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Check workspace
+        run: cargo check --workspace
+
+      - name: Check frontend WASM target
+        run: cargo check -p voices-frontend --target wasm32-unknown-unknown
+
+      - name: Run backend unit tests
+        run: cargo test -p voices-backend
+
+      - name: Install Trunk & build frontend
+        run: |
+          cargo install trunk --locked
+          trunk build --config frontend/Trunk.toml

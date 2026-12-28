@@ -16,14 +16,14 @@ pub mod voice;
 pub mod websocket;
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use axum::http::Method;
+use axum::http::{HeaderValue, Method};
 use axum::routing::get;
 use axum::Router;
 use dashmap::DashMap;
 use sqlx::PgPool;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -55,9 +55,34 @@ impl AppState {
     }
 }
 
-pub fn build_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
+/// Removes expired rate-limit timestamps and stale session cache entries.
+pub fn prune_stale_state(state: &AppState) {
+    let now = Instant::now();
+    let rate_window = Duration::from_secs(600);
+    state.rate_limits.retain(|_, timestamps| {
+        timestamps.retain(|t| now.duration_since(*t) < rate_window);
+        !timestamps.is_empty()
+    });
+
+    let session_ttl = Duration::from_secs(60);
+    state
+        .session_cache
+        .retain(|_, (_, verified_at)| now.duration_since(*verified_at) < session_ttl);
+}
+
+/// Spawns a periodic background task to prevent unbounded growth of in-memory maps.
+pub fn spawn_cleanup_task(state: AppState) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            interval.tick().await;
+            prune_stale_state(&state);
+        }
+    });
+}
+
+fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
+    let base = CorsLayer::new()
         .allow_methods([
             Method::GET,
             Method::POST,
@@ -67,6 +92,31 @@ pub fn build_router(state: AppState) -> Router {
             Method::OPTIONS,
         ])
         .allow_headers(Any);
+
+    if allowed_origins.is_empty() || allowed_origins.iter().any(|o| o == "*") {
+        return base.allow_origin(Any);
+    }
+
+    let parsed: Vec<HeaderValue> = allowed_origins
+        .iter()
+        .filter_map(|origin| match HeaderValue::from_str(origin) {
+            Ok(val) => Some(val),
+            Err(err) => {
+                tracing::warn!("Ignoring invalid CORS origin '{}': {}", origin, err);
+                None
+            }
+        })
+        .collect();
+
+    if parsed.is_empty() {
+        base.allow_origin(Any)
+    } else {
+        base.allow_origin(AllowOrigin::list(parsed))
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let cors = build_cors_layer(&state.config.cors_allowed_origins);
 
     let api_routes = Router::new()
         .nest("/auth", auth::routes::router())

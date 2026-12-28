@@ -574,6 +574,9 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                 <span>{ch.name}</span>
                                                             </span>
                                                             {(ch.unread_count > 0).then(|| view! { <span class="badge">{ch.unread_count}</span> })}
+                                                            {(ctype == ChannelType::Voice && store.active_voice_channel.get() != Some(chid)).then(|| view! {
+                                                                <span class="voice-join-hint">"Katıl"</span>
+                                                            })}
                                                         </button>
                                                         {(!ch_parts.is_empty()).then(|| view! {
                                                             <div class="voice-tree-users">
@@ -695,9 +698,16 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                             store.voice_participants.update(|l| {
                                                 if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_muted = next; }
                                             });
+                                            store.voice_channel_participants.update(|map| {
+                                                if let Some(l) = map.get_mut(&vc_id) {
+                                                    if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_muted = next; }
+                                                }
+                                            });
                                         }
                                         spawn_local(async move {
                                             let _ = voice_bridge::setMuted(next).await;
+                                        });
+                                        spawn_local(async move {
                                             let _ = api::update_voice_state(vc_id, UpdateVoiceStateRequest { is_muted: Some(next), is_deafened: None, is_speaking: None }).await;
                                         });
                                     }
@@ -714,6 +724,11 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         if let Some(me) = store.current_user.get_untracked() {
                                             store.voice_participants.update(|l| {
                                                 if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_deafened = next; }
+                                            });
+                                            store.voice_channel_participants.update(|map| {
+                                                if let Some(l) = map.get_mut(&vc_id) {
+                                                    if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_deafened = next; }
+                                                }
                                             });
                                         }
                                         spawn_local(async move {

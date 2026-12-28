@@ -463,7 +463,30 @@ pub fn join_voice_channel(
                 )
                 .await
                 {
-                    Ok(_) => store.voice_status.set("Bağlandı".into()),
+                    Ok(_) => {
+                        store.voice_status.set("Bağlandı".into());
+                        let prefs: AudioPrefsState =
+                            serde_json::from_str(&voice_bridge::getAudioPrefs()).unwrap_or_default();
+                        if prefs.ptt_enabled {
+                            store.voice_muted.set(true);
+                            if let Some(me) = store.current_user.get_untracked() {
+                                store.voice_participants.update(|list| {
+                                    if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                        p.is_muted = true;
+                                    }
+                                });
+                            }
+                            let _ = api::update_voice_state(
+                                channel_id,
+                                UpdateVoiceStateRequest {
+                                    is_muted: Some(true),
+                                    is_deafened: None,
+                                    is_speaking: None,
+                                },
+                            )
+                            .await;
+                        }
+                    }
                     Err(e) => {
                         let msg = format!("Ses bağlantısı başarısız: {:?}", e);
                         store.voice_status.set("Hata".into());
@@ -496,10 +519,85 @@ pub fn leave_voice_channel(store: AppStore, channel_id: Uuid) {
     });
 }
 
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioDeviceItem {
+    device_id: String,
+    label: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioPrefsState {
+    ptt_enabled: bool,
+    ptt_key: String,
+    noise_suppression: bool,
+    input_device_id: String,
+}
+
+impl Default for AudioPrefsState {
+    fn default() -> Self {
+        Self {
+            ptt_enabled: false,
+            ptt_key: "Space".into(),
+            noise_suppression: true,
+            input_device_id: String::new(),
+        }
+    }
+}
+
 #[component]
 pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> impl IntoView {
     let _ = group_id;
     let error = RwSignal::new(Option::<String>::None);
+
+    let initial_prefs: AudioPrefsState =
+        serde_json::from_str(&voice_bridge::getAudioPrefs()).unwrap_or_default();
+    let ptt_enabled = RwSignal::new(initial_prefs.ptt_enabled);
+    let ptt_key = RwSignal::new(initial_prefs.ptt_key);
+    let noise_suppression = RwSignal::new(initial_prefs.noise_suppression);
+    let input_device_id = RwSignal::new(initial_prefs.input_device_id);
+    let audio_inputs = RwSignal::new(Vec::<AudioDeviceItem>::new());
+
+    let refresh_devices = move || {
+        spawn_local(async move {
+            if let Ok(val) = voice_bridge::listAudioInputs().await {
+                if let Some(json) = val.as_string() {
+                    if let Ok(list) = serde_json::from_str::<Vec<AudioDeviceItem>>(&json) {
+                        audio_inputs.set(list);
+                    }
+                }
+            }
+        });
+    };
+    refresh_devices();
+
+    let register_ptt_callback = move |enabled: bool, key: String| {
+        let cb = Closure::<dyn FnMut(bool)>::new(move |muted: bool| {
+            store.voice_muted.set(muted);
+            if let Some(me) = store.current_user.get_untracked() {
+                store.voice_participants.update(|list| {
+                    if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                        p.is_muted = muted;
+                    }
+                });
+            }
+            spawn_local(async move {
+                let _ = api::update_voice_state(
+                    channel_id,
+                    UpdateVoiceStateRequest {
+                        is_muted: Some(muted),
+                        is_deafened: None,
+                        is_speaking: None,
+                    },
+                )
+                .await;
+            });
+        });
+        voice_bridge::setPttListener(enabled, &key, cb.as_ref().unchecked_ref());
+        cb.forget();
+    };
+    register_ptt_callback(ptt_enabled.get_untracked(), ptt_key.get_untracked());
 
     let join = move |_| {
         join_voice_channel(store, channel_id, Some(error));
@@ -603,6 +701,141 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                         }.into_any()
                     }}
                 </div>
+            </div>
+
+            <div class="card">
+                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+                    <strong>"Ses ve Bas-Konuş Ayarları"</strong>
+                    <button class="btn btn-surface btn-sm" on:click=move |_| refresh_devices()>
+                        "Cihazları Yenile"
+                    </button>
+                </div>
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px; align-items:end;">
+                    <div>
+                        <label style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            "Konuşma Modu"
+                        </label>
+                        <button
+                            class=move || if ptt_enabled.get() { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                            style="width:100%;"
+                            on:click=move |_| {
+                                let next = !ptt_enabled.get();
+                                ptt_enabled.set(next);
+                                let key = ptt_key.get_untracked();
+                                voice_bridge::setAudioPrefs(
+                                    next,
+                                    &key,
+                                    noise_suppression.get_untracked(),
+                                    &input_device_id.get_untracked(),
+                                );
+                                register_ptt_callback(next, key);
+                                if store.active_voice_channel.get_untracked() == Some(channel_id) {
+                                    store.voice_muted.set(next);
+                                    spawn_local(async move {
+                                        let _ = voice_bridge::setMuted(next).await;
+                                        let _ = api::update_voice_state(
+                                            channel_id,
+                                            UpdateVoiceStateRequest {
+                                                is_muted: Some(next),
+                                                is_deafened: None,
+                                                is_speaking: None,
+                                            },
+                                        )
+                                        .await;
+                                    });
+                                }
+                            }
+                        >
+                            {move || if ptt_enabled.get() { "Bas-Konuş (Aktif)" } else { "Sesle Aktivasyon (Açık)" }}
+                        </button>
+                    </div>
+
+                    <div>
+                        <label style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            "Bas-Konuş Tuşu"
+                        </label>
+                        <select
+                            class="input"
+                            style="width:100%; padding:6px 8px;"
+                            prop:value=move || ptt_key.get()
+                            on:change=move |ev| {
+                                let val = event_target_value(&ev);
+                                ptt_key.set(val.clone());
+                                voice_bridge::setAudioPrefs(
+                                    ptt_enabled.get_untracked(),
+                                    &val,
+                                    noise_suppression.get_untracked(),
+                                    &input_device_id.get_untracked(),
+                                );
+                                register_ptt_callback(ptt_enabled.get_untracked(), val);
+                            }
+                        >
+                            <option value="Space">"Space (Boşluk)"</option>
+                            <option value="KeyV">"V Tuşu"</option>
+                            <option value="KeyT">"T Tuşu"</option>
+                            <option value="CapsLock">"CapsLock"</option>
+                            <option value="ShiftLeft">"Sol Shift"</option>
+                            <option value="ControlLeft">"Sol Ctrl"</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:4px;">
+                            "Mikrofon Cihazı"
+                        </label>
+                        <select
+                            class="input"
+                            style="width:100%; padding:6px 8px;"
+                            prop:value=move || input_device_id.get()
+                            on:change=move |ev| {
+                                let val = event_target_value(&ev);
+                                input_device_id.set(val.clone());
+                                voice_bridge::setAudioPrefs(
+                                    ptt_enabled.get_untracked(),
+                                    &ptt_key.get_untracked(),
+                                    noise_suppression.get_untracked(),
+                                    &val,
+                                );
+                                spawn_local(async move {
+                                    let _ = voice_bridge::setInputDevice(&val).await;
+                                });
+                            }
+                        >
+                            <option value="">"Varsayılan Mikrofon"</option>
+                            {move || audio_inputs.get().into_iter().map(|d| {
+                                let id = d.device_id.clone();
+                                view! {
+                                    <option value=id>{d.label}</option>
+                                }
+                            }).collect_view()}
+                        </select>
+                    </div>
+
+                    <div>
+                        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; padding:6px 0;">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || noise_suppression.get()
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    noise_suppression.set(checked);
+                                    voice_bridge::setAudioPrefs(
+                                        ptt_enabled.get_untracked(),
+                                        &ptt_key.get_untracked(),
+                                        checked,
+                                        &input_device_id.get_untracked(),
+                                    );
+                                }
+                            />
+                            "Gürültü Engelleme"
+                        </label>
+                    </div>
+                </div>
+                {move || ptt_enabled.get().then(|| view! {
+                    <div style="margin-top:8px; font-size:12px; color:var(--text-secondary);">
+                        {format!("Bas-Konuş aktif: konuşmak için [{}] tuşuna basılı tutun.", ptt_key.get())}
+                    </div>
+                })}
             </div>
 
             <div class="card">

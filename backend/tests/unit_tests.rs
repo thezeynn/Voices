@@ -3,7 +3,8 @@ use voices_backend::auth::services::{
     generate_refresh_token, hash_password, hash_token, validate_password_strength,
     validate_username, verify_password,
 };
-use voices_backend::files::services::validate_extension;
+use voices_backend::configuration::AppConfig;
+use voices_backend::files::services::{validate_extension, validate_file_content};
 use voices_backend::voice::services::generate_livekit_token;
 use voices_backend::websocket::WsHub;
 use voices_shared::{PresenceStatus, WsEvent};
@@ -96,4 +97,34 @@ async fn test_websocket_hub_multi_session_routing() {
     // Unregistering last session marks user_a offline
     assert!(hub.unregister(user_a, conn_a2));
     assert!(!hub.is_connected(user_a));
+}
+
+#[test]
+fn test_file_magic_byte_validation() {
+    assert!(validate_file_content("png", &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]).is_ok());
+    assert!(validate_file_content("pdf", b"%PDF-1.7\n...").is_ok());
+    assert!(validate_file_content("txt", b"hello voices").is_ok());
+
+    // Spoofed executable disguised as PNG or TXT
+    assert!(validate_file_content("png", b"MZ\x90\x00fake_exe").is_err());
+    assert!(validate_file_content("txt", b"MZ\x90\x00fake_exe").is_err());
+    assert!(validate_file_content("txt", b"abc\x00def").is_err());
+    assert!(validate_file_content("png", &[]).is_err());
+}
+
+#[test]
+fn test_production_config_validation() {
+    let mut cfg = AppConfig::from_env().expect("default config should load");
+    cfg.app_env = "development".into();
+    assert!(cfg.validate_for_env().is_ok());
+
+    cfg.app_env = "production".into();
+    cfg.jwt_access_secret = "dev_access_secret_replace_with_32_plus_random_bytes_in_prod".into();
+    assert!(cfg.validate_for_env().is_err());
+
+    cfg.jwt_access_secret = "prod_access_secret_with_at_least_32_random_characters_1".into();
+    cfg.jwt_refresh_secret = "prod_refresh_secret_with_at_least_32_random_characters_2".into();
+    cfg.livekit_api_secret = "prod_livekit_secret_with_at_least_32_random_characters_3".into();
+    cfg.database_url = "postgres://voices:strong_real_password@db.example.com:5432/voices".into();
+    assert!(cfg.validate_for_env().is_ok());
 }

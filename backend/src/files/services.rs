@@ -37,6 +37,40 @@ pub fn validate_extension(file_name: &str) -> AppResult<String> {
     Ok(ext)
 }
 
+/// Validates file magic bytes / signatures against the declared extension.
+pub fn validate_file_content(ext: &str, bytes: &[u8]) -> AppResult<()> {
+    if bytes.is_empty() {
+        return Err(AppError::BadRequest("Cannot upload empty file".into()));
+    }
+
+    let valid = match ext {
+        "png" => bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        "jpg" | "jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "webp" => bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP",
+        "pdf" => bytes.starts_with(b"%PDF-"),
+        "zip" | "docx" | "xlsx" => {
+            bytes.starts_with(b"PK\x03\x04")
+                || bytes.starts_with(b"PK\x05\x06")
+                || bytes.starts_with(b"PK\x07\x08")
+        }
+        "txt" | "csv" | "md" | "json" => {
+            !bytes.contains(&0)
+                && !bytes.starts_with(b"MZ")
+                && !bytes.starts_with(b"\x7fELF")
+                && std::str::from_utf8(bytes).is_ok()
+        }
+        _ => false,
+    };
+
+    if !valid {
+        return Err(AppError::BadRequest(format!(
+            "File content does not match '.{ext}' format"
+        )));
+    }
+    Ok(())
+}
+
 pub async fn store_attachment(
     state: &AppState,
     uploader_id: Uuid,
@@ -49,6 +83,7 @@ pub async fn store_attachment(
     }
 
     let ext = validate_extension(file_name)?;
+    validate_file_content(&ext, bytes)?;
     let mime_type = provided_mime
         .filter(|m| !m.is_empty() && *m != "application/octet-stream")
         .map(String::from)

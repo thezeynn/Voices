@@ -511,11 +511,22 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             is_deafened,
             is_speaking,
         } => {
+            let is_me = store.current_user.get_untracked().map(|u| u.id) == Some(user_id);
+            let effective_muted = if is_me {
+                store.voice_muted.get_untracked()
+            } else {
+                is_muted
+            };
+            let effective_deafened = if is_me {
+                store.voice_deafened.get_untracked()
+            } else {
+                is_deafened
+            };
             store.voice_channel_participants.update(|map| {
                 if let Some(list) = map.get_mut(&channel_id) {
                     if let Some(p) = list.iter_mut().find(|x| x.user.id == user_id) {
-                        p.is_muted = is_muted;
-                        p.is_deafened = is_deafened;
+                        p.is_muted = effective_muted;
+                        p.is_deafened = effective_deafened;
                         p.is_speaking = is_speaking;
                     }
                 }
@@ -523,8 +534,8 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             if store.active_voice_channel.get_untracked() == Some(channel_id) {
                 store.voice_participants.update(|list| {
                     if let Some(p) = list.iter_mut().find(|x| x.user.id == user_id) {
-                        p.is_muted = is_muted;
-                        p.is_deafened = is_deafened;
+                        p.is_muted = effective_muted;
+                        p.is_deafened = effective_deafened;
                         p.is_speaking = is_speaking;
                     }
                 });
