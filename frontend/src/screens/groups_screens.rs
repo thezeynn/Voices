@@ -613,6 +613,12 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                         view! { <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p> }.into_any()
                     } else {
                         parts.into_iter().map(|p| {
+                            let me_id = store.current_user.get_untracked().map(|u| u.id);
+                            let is_other = Some(p.user.id) != me_id;
+                            let uid_str = p.user.id.to_string();
+                            let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
+                            let vol_pct = RwSignal::new(initial_vol);
+                            let img_err = RwSignal::new(false);
                             let speaking_style = if p.is_speaking {
                                 "border-color: var(--success);"
                             } else {
@@ -639,9 +645,11 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                 <div class="list-row" style=speaking_style>
                                     <div style="display:flex; align-items:center; gap:10px; min-width:0;">
                                         <div class="avatar sm" style=avatar_style>
-                                            {match avatar {
-                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                None => view! { <span>{initial}</span> }.into_any(),
+                                            {move || match avatar.clone() {
+                                                Some(src) if !img_err.get() => view! {
+                                                    <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                }.into_any(),
+                                                _ => view! { <span>{initial.clone()}</span> }.into_any(),
                                             }}
                                         </div>
                                         <div style="min-width:0;">
@@ -650,6 +658,36 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                         </div>
                                     </div>
                                     <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
+                                        {is_other.then(|| {
+                                            let uid_for_slider = uid_str.clone();
+                                            view! {
+                                                <div
+                                                    style="display:flex; align-items:center; gap:6px; background:var(--bg-elevated, rgba(255,255,255,0.04)); padding:3px 8px; border-radius:6px;"
+                                                    title="Kullanıcı Ses Seviyesi"
+                                                >
+                                                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
+                                                        <path d="M2 6h3l4-3v10L5 10H2z"/>
+                                                        <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
+                                                    </svg>
+                                                    <input
+                                                        type="range"
+                                                        min="0"
+                                                        max="200"
+                                                        step="5"
+                                                        style="width:72px; accent-color:var(--accent); cursor:pointer;"
+                                                        prop:value=move || vol_pct.get().to_string()
+                                                        on:input=move |ev| {
+                                                            let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
+                                                            vol_pct.set(val);
+                                                            voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
+                                                        }
+                                                    />
+                                                    <span style="min-width:34px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
+                                                        {move || format!("{}%", vol_pct.get())}
+                                                    </span>
+                                                </div>
+                                            }
+                                        })}
                                         {p.is_speaking.then(|| view! { <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span> })}
                                         <span style=mic_style title=if p.is_muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
                                             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">

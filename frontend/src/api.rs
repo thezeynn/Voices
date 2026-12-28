@@ -70,6 +70,10 @@ pub fn clear_tokens() {
     }
 }
 
+pub fn has_saved_session() -> bool {
+    get_access_token().is_some() || get_refresh_token().is_some()
+}
+
 async fn parse_response<T: DeserializeOwned>(resp: gloo_net::http::Response) -> Result<T, String> {
     if resp.ok() {
         resp.json::<T>()
@@ -96,27 +100,100 @@ async fn parse_empty(resp: gloo_net::http::Response) -> Result<(), String> {
     }
 }
 
-async fn try_refresh_token() -> bool {
+enum RefreshOutcome {
+    Refreshed,
+    InvalidSession,
+    TransientError,
+}
+
+async fn try_refresh_token_detailed() -> RefreshOutcome {
     let Some(rt) = get_refresh_token() else {
-        return false;
+        return RefreshOutcome::InvalidSession;
     };
     let Ok(req) = Request::post(&format!("{API_BASE}/auth/refresh")).json(&RefreshTokenRequest {
         refresh_token: rt,
     }) else {
-        return false;
+        return RefreshOutcome::TransientError;
     };
     let Ok(resp) = req.send().await else {
-        return false;
+        return RefreshOutcome::TransientError;
     };
+    if resp.status() == 401 || resp.status() == 403 {
+        return RefreshOutcome::InvalidSession;
+    }
     if !resp.ok() {
-        return false;
+        return RefreshOutcome::TransientError;
     }
     if let Ok(res) = resp.json::<AuthResponse>().await {
         save_tokens(&res.access_token, &res.refresh_token);
-        true
+        RefreshOutcome::Refreshed
     } else {
-        false
+        RefreshOutcome::TransientError
     }
+}
+
+pub async fn try_refresh_token() -> bool {
+    matches!(try_refresh_token_detailed().await, RefreshOutcome::Refreshed)
+}
+
+/// Restores an existing session on app startup.
+/// Retries transient network/cold-start errors without wiping saved tokens;
+/// only clears tokens when the server explicitly rejects the session (401/403).
+pub async fn restore_session() -> Result<Option<UserSummary>, String> {
+    if !has_saved_session() {
+        return Ok(None);
+    }
+
+    for attempt in 0..4 {
+        if get_access_token().is_some() {
+            if let Ok(resp) = Request::get(&format!("{API_BASE}/users/me"))
+                .header(
+                    "Authorization",
+                    &format!("Bearer {}", get_access_token().unwrap_or_default()),
+                )
+                .send()
+                .await
+            {
+                if resp.ok() {
+                    if let Ok(user) = resp.json::<UserSummary>().await {
+                        return Ok(Some(user));
+                    }
+                } else if resp.status() != 401 {
+                    if attempt < 3 {
+                        gloo_timers::future::TimeoutFuture::new(2500).await;
+                        continue;
+                    }
+                    return Err(format!("Sunucu yanıt vermiyor (durum {})", resp.status()));
+                }
+            } else if attempt < 3 {
+                gloo_timers::future::TimeoutFuture::new(2500).await;
+                continue;
+            } else {
+                return Err("Sunucuya bağlanılamadı.".into());
+            }
+        }
+
+        match try_refresh_token_detailed().await {
+            RefreshOutcome::Refreshed => {
+                if let Ok(user) = get_me().await {
+                    return Ok(Some(user));
+                }
+            }
+            RefreshOutcome::InvalidSession => {
+                clear_tokens();
+                return Ok(None);
+            }
+            RefreshOutcome::TransientError => {
+                if attempt < 3 {
+                    gloo_timers::future::TimeoutFuture::new(2500).await;
+                    continue;
+                }
+                return Err("Sunucu uyanıyor veya bağlantı kurulamadı.".into());
+            }
+        }
+    }
+
+    Err("Oturum doğrulanamadı.".into())
 }
 
 async fn send_with_auth_retry<F, Fut>(build_and_send: F) -> Result<gloo_net::http::Response, String>

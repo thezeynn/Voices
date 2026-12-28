@@ -37,6 +37,7 @@ pub enum MainScreen {
 #[derive(Clone, Copy)]
 pub struct AppStore {
     pub current_user: RwSignal<Option<UserSummary>>,
+    pub auth_checking: RwSignal<bool>,
     pub auth_screen: RwSignal<AuthScreen>,
     pub main_screen: RwSignal<MainScreen>,
     pub right_sidebar_open: RwSignal<bool>,
@@ -69,6 +70,7 @@ impl AppStore {
     pub fn new() -> Self {
         Self {
             current_user: RwSignal::new(None),
+            auth_checking: RwSignal::new(false),
             auth_screen: RwSignal::new(AuthScreen::Welcome),
             main_screen: RwSignal::new(MainScreen::Dashboard),
             right_sidebar_open: RwSignal::new(true),

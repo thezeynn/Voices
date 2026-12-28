@@ -118,16 +118,35 @@ pub async fn save_avatar(
         ));
     }
 
-    let avatars_dir = Path::new(&state.config.local_storage_path).join("avatars");
-    tokio::fs::create_dir_all(&avatars_dir)
-        .await
-        .map_err(|e| AppError::Internal(format!("Storage error: {e}")))?;
+    let mime_type = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/png",
+    };
 
     let key = format!("{}_{}.{}", user_id, Uuid::new_v4(), ext);
-    let full_path = avatars_dir.join(&key);
-    tokio::fs::write(&full_path, bytes)
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed writing avatar: {e}")))?;
+
+    // Store avatar persistently in PostgreSQL so it survives ephemeral container restarts
+    sqlx::query("DELETE FROM user_avatars WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO user_avatars (avatar_key, user_id, mime_type, data) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&key)
+    .bind(user_id)
+    .bind(mime_type)
+    .bind(bytes)
+    .execute(&state.db)
+    .await?;
+
+    // Best-effort local disk write as well
+    let avatars_dir = Path::new(&state.config.local_storage_path).join("avatars");
+    if tokio::fs::create_dir_all(&avatars_dir).await.is_ok() {
+        let _ = tokio::fs::write(avatars_dir.join(&key), bytes).await;
+    }
 
     let avatar_url = format!("/api/v1/files/avatars/{key}");
     sqlx::query("UPDATE user_profiles SET avatar_url = $2, updated_at = NOW() WHERE user_id = $1")

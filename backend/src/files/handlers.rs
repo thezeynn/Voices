@@ -112,22 +112,39 @@ pub async fn serve_avatar(
     if key.contains('/') || key.contains('\\') || key.contains("..") {
         return Err(AppError::BadRequest("Invalid avatar key".into()));
     }
-    let path = std::path::Path::new(&state.config.local_storage_path)
-        .join("avatars")
-        .join(&key);
 
-    let data = tokio::fs::read(&path)
-        .await
-        .map_err(|_| AppError::NotFound("Avatar not found".into()))?;
-    let mime = mime_guess::from_path(&path)
-        .first_or_octet_stream()
-        .to_string();
+    let db_row = sqlx::query_as::<_, (String, Vec<u8>)>(
+        "SELECT mime_type, data FROM user_avatars WHERE avatar_key = $1",
+    )
+    .bind(&key)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let (mime, data) = if let Some((mime_type, bytes)) = db_row {
+        (mime_type, bytes)
+    } else {
+        let path = std::path::Path::new(&state.config.local_storage_path)
+            .join("avatars")
+            .join(&key);
+
+        let bytes = tokio::fs::read(&path)
+            .await
+            .map_err(|_| AppError::NotFound("Avatar not found".into()))?;
+        let mime_type = mime_guess::from_path(&path)
+            .first_or_octet_stream()
+            .to_string();
+        (mime_type, bytes)
+    };
 
     let mut resp = Response::new(Body::from(data));
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_str(&mime)
             .unwrap_or_else(|_| HeaderValue::from_static("image/png")),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
     );
     Ok(resp)
 }

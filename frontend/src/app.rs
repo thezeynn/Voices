@@ -65,9 +65,61 @@ fn ResizeHandles() -> impl IntoView {
     }
 }
 
+fn merge_message_lists(
+    existing: &[voices_shared::MessageDto],
+    fetched: Vec<voices_shared::MessageDto>,
+) -> Vec<voices_shared::MessageDto> {
+    let newest_fetched = fetched.last().map(|m| m.created_at);
+    let mut merged = fetched;
+    for m in existing {
+        if merged.iter().any(|f| f.id == m.id) {
+            continue;
+        }
+        let optimistic_confirmed = merged.iter().any(|f| {
+            f.sender.id == m.sender.id
+                && f.content == m.content
+                && (f.created_at - m.created_at).num_seconds().abs() < 120
+        });
+        if optimistic_confirmed {
+            continue;
+        }
+        if newest_fetched
+            .map(|dt| m.created_at >= dt - chrono::Duration::seconds(5))
+            .unwrap_or(true)
+        {
+            merged.push(m.clone());
+        }
+    }
+    merged
+}
+
+fn apply_fetched_messages(
+    store: AppStore,
+    key: Uuid,
+    fetched: Vec<voices_shared::MessageDto>,
+    is_active: bool,
+) {
+    store.message_cache.update(|cache| {
+        let merged = match cache.get(&key) {
+            Some(existing) => merge_message_lists(existing, fetched.clone()),
+            None => fetched.clone(),
+        };
+        cache.insert(key, merged);
+    });
+    if is_active {
+        store.messages.update(|current| {
+            *current = merge_message_lists(current, fetched);
+        });
+    }
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let store = AppStore::new();
+    let startup_error = RwSignal::new(Option::<String>::None);
+    if api::has_saved_session() {
+        store.auth_checking.set(true);
+    }
 
     let hydrate_all = move || {
         ws::start_ws_loop(store);
@@ -82,9 +134,8 @@ pub fn App() -> impl IntoView {
                     let cid = c.id;
                     spawn_local(async move {
                         if let Ok(msgs) = api::list_dm_messages(cid).await {
-                            store.message_cache.update(|cache| {
-                                cache.insert(cid, msgs);
-                            });
+                            let active = store.main_screen.get_untracked() == MainScreen::DirectMessage(cid);
+                            apply_fetched_messages(store, cid, msgs, active);
                         }
                     });
                 }
@@ -102,9 +153,11 @@ pub fn App() -> impl IntoView {
                                     let chid = ch.id;
                                     spawn_local(async move {
                                         if let Ok(msgs) = api::list_channel_messages(chid).await {
-                                            store.message_cache.update(|cache| {
-                                                cache.insert(chid, msgs);
-                                            });
+                                            let active = matches!(
+                                                store.main_screen.get_untracked(),
+                                                MainScreen::TextChannel { channel_id, .. } if channel_id == chid
+                                            );
+                                            apply_fetched_messages(store, chid, msgs, active);
                                         }
                                     });
                                 }
@@ -131,25 +184,30 @@ pub fn App() -> impl IntoView {
         });
     };
 
+    let attempt_restore = move || {
+        store.auth_checking.set(true);
+        startup_error.set(None);
+        spawn_local(async move {
+            match api::restore_session().await {
+                Ok(Some(user)) => {
+                    store.current_user.set(Some(user));
+                    hydrate_all();
+                }
+                Ok(None) => {
+                    // No saved session or explicitly expired/revoked
+                }
+                Err(err) => {
+                    startup_error.set(Some(err));
+                }
+            }
+            store.auth_checking.set(false);
+        });
+    };
+
     // Attempt auto-login from persisted session on startup
     Effect::new(move |_| {
-        if api::get_access_token().is_some() {
-            spawn_local(async move {
-                match api::get_me().await {
-                    Ok(user) => {
-                        store.current_user.set(Some(user));
-                        hydrate_all();
-                    }
-                    Err(_) => {
-                        if let Ok(res) = api::refresh().await {
-                            store.current_user.set(Some(res.user));
-                            hydrate_all();
-                        } else {
-                            api::clear_tokens();
-                        }
-                    }
-                }
-            });
+        if api::has_saved_session() {
+            attempt_restore();
         }
     });
 
@@ -157,9 +215,46 @@ pub fn App() -> impl IntoView {
         <div on:contextmenu=move |ev: web_sys::MouseEvent| ev.prevent_default()>
             <ResizeHandles />
             <TitleBar />
-            {move || match store.current_user.get() {
-                None => view! { <AuthScreens store=store on_authenticated=hydrate_all /> }.into_any(),
-                Some(_) => view! { <MainShell store=store /> }.into_any(),
+            {move || {
+                if store.auth_checking.get() {
+                    view! {
+                        <div class="auth-shell">
+                            <div class="auth-card" style="text-align:center; align-items:center;">
+                                <div class="brand-mark" style="justify-content:center;">
+                                    <div class="brand-dot">"V"</div>
+                                    <span>"Voices"</span>
+                                </div>
+                                <p class="auth-sub" style="margin-bottom:0;">"Oturum doğrulanıyor..."</p>
+                            </div>
+                        </div>
+                    }.into_any()
+                } else if let Some(err) = startup_error.get() {
+                    view! {
+                        <div class="auth-shell">
+                            <div class="auth-card" style="text-align:center; align-items:center;">
+                                <div class="brand-mark" style="justify-content:center;">
+                                    <div class="brand-dot">"V"</div>
+                                    <span>"Voices"</span>
+                                </div>
+                                <h1 class="auth-title">"Bağlantı Kurulamadı"</h1>
+                                <p class="auth-sub">{err}</p>
+                                <div style="display:flex; flex-direction:column; gap:10px; width:100%;">
+                                    <button class="btn btn-primary" on:click=move |_| attempt_restore()>
+                                        "Tekrar Dene"
+                                    </button>
+                                    <button class="btn btn-surface" on:click=move |_| startup_error.set(None)>
+                                        "Giriş Ekranına Git"
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    }.into_any()
+                } else {
+                    match store.current_user.get() {
+                        None => view! { <AuthScreens store=store on_authenticated=hydrate_all /> }.into_any(),
+                        Some(_) => view! { <MainShell store=store /> }.into_any(),
+                    }
+                }
             }}
             {move || store.toast.get().map(|(is_err, msg)| view! {
                 <div class=if is_err { "toast-banner error" } else { "toast-banner" }>{msg}</div>
@@ -209,12 +304,8 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         let _ = api::mark_dm_read(conv_id, last_id).await;
                     });
                 }
-                store.message_cache.update(|c| {
-                    c.insert(conv_id, msgs.clone());
-                });
-                if store.main_screen.get_untracked() == MainScreen::DirectMessage(conv_id) {
-                    store.messages.set(msgs);
-                }
+                let active = store.main_screen.get_untracked() == MainScreen::DirectMessage(conv_id);
+                apply_fetched_messages(store, conv_id, msgs, active);
             }
         });
     };
@@ -245,12 +336,8 @@ fn MainShell(store: AppStore) -> impl IntoView {
                 store.messages.set(cached);
                 spawn_local(async move {
                     if let Ok(msgs) = api::list_channel_messages(cid).await {
-                        store.message_cache.update(|c| {
-                            c.insert(cid, msgs.clone());
-                        });
-                        if store.main_screen.get_untracked() == (MainScreen::TextChannel { group_id, channel_id: cid }) {
-                            store.messages.set(msgs);
-                        }
+                        let active = store.main_screen.get_untracked() == (MainScreen::TextChannel { group_id, channel_id: cid });
+                        apply_fetched_messages(store, cid, msgs, active);
                     }
                 });
             } else {
@@ -276,17 +363,12 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         channel_id: cid,
                     });
                     if let Ok(msgs) = api::list_channel_messages(cid).await {
-                        store.message_cache.update(|c| {
-                            c.insert(cid, msgs.clone());
-                        });
-                        if store.main_screen.get_untracked()
+                        let active = store.main_screen.get_untracked()
                             == (MainScreen::TextChannel {
                                 group_id,
                                 channel_id: cid,
-                            })
-                        {
-                            store.messages.set(msgs);
-                        }
+                            });
+                        apply_fetched_messages(store, cid, msgs, active);
                     }
                 } else {
                     store.main_screen.set(MainScreen::GroupManage(group_id));
@@ -322,17 +404,12 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             let _ = api::mark_channel_read(channel_id, last_id).await;
                         });
                     }
-                    store.message_cache.update(|c| {
-                        c.insert(channel_id, msgs.clone());
-                    });
-                    if store.main_screen.get_untracked()
+                    let active = store.main_screen.get_untracked()
                         == (MainScreen::TextChannel {
                             group_id,
                             channel_id,
-                        })
-                    {
-                        store.messages.set(msgs);
-                    }
+                        });
+                    apply_fetched_messages(store, channel_id, msgs, active);
                 }
             });
         }
@@ -663,11 +740,14 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         {move || store.current_user.get().map(|u| {
                             let initial = u.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                             let avatar = u.avatar_url.map(|url| api::resolve_media_url(&url));
+                            let img_err = RwSignal::new(false);
                             view! {
                                 <div class="avatar sm">
-                                    {match avatar {
-                                        Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                        None => view! { <span>{initial}</span> }.into_any(),
+                                    {move || match avatar.clone() {
+                                        Some(src) if !img_err.get() => view! {
+                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                        }.into_any(),
+                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
                                     }}
                                 </div>
                                 <div style="min-width:0; flex:1;">

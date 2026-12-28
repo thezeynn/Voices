@@ -73,6 +73,7 @@ impl Future for WsQueueNext {
 thread_local! {
     static WS_TX: RefCell<Option<WsQueue>> = const { RefCell::new(None) };
     static TYPING_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static WS_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn send_ws_event(ev: WsEvent) {
@@ -84,8 +85,16 @@ pub fn send_ws_event(ev: WsEvent) {
 }
 
 pub fn start_ws_loop(store: AppStore) {
+    let my_gen = WS_GEN.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    });
     spawn_local(async move {
         loop {
+            if WS_GEN.with(|g| g.get()) != my_gen || store.current_user.get_untracked().is_none() {
+                break;
+            }
             let Some(token) = get_access_token() else {
                 gloo_timers::future::TimeoutFuture::new(1500).await;
                 continue;
@@ -93,7 +102,8 @@ pub fn start_ws_loop(store: AppStore) {
 
             let url = format!("{WS_BASE}?token={token}");
             let Ok(ws) = WebSocket::open(&url) else {
-                gloo_timers::future::TimeoutFuture::new(3000).await;
+                let _ = api::try_refresh_token().await;
+                gloo_timers::future::TimeoutFuture::new(2500).await;
                 continue;
             };
 
@@ -142,7 +152,11 @@ pub fn start_ws_loop(store: AppStore) {
 
             queue.close();
             WS_TX.with(|cell| *cell.borrow_mut() = None);
-            gloo_timers::future::TimeoutFuture::new(2500).await;
+            if WS_GEN.with(|g| g.get()) != my_gen || store.current_user.get_untracked().is_none() {
+                break;
+            }
+            let _ = api::try_refresh_token().await;
+            gloo_timers::future::TimeoutFuture::new(2000).await;
         }
     });
 }

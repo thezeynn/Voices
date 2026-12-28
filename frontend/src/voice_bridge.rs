@@ -45,4 +45,10 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
     pub fn setDeafened(deafened: bool);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setUserVolume(user_id: &str, volume: f64);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn getUserVolume(user_id: &str) -> f64;
 }

@@ -106,6 +106,22 @@ window.VoicesAudioFX = (function () {
             tone(523.25, 0.0, 0.11, 0.11);
             tone(392.00, 0.075, 0.17, 0.12);
         },
+        playMute: function () {
+            tone(480.0, 0.0, 0.08, 0.12);
+            tone(330.0, 0.06, 0.12, 0.13);
+        },
+        playUnmute: function () {
+            tone(360.0, 0.0, 0.08, 0.12);
+            tone(540.0, 0.06, 0.12, 0.14);
+        },
+        playDeafen: function () {
+            tone(340.0, 0.0, 0.09, 0.12);
+            tone(220.0, 0.07, 0.14, 0.13);
+        },
+        playUndeafen: function () {
+            tone(440.0, 0.0, 0.09, 0.12);
+            tone(660.0, 0.07, 0.14, 0.14);
+        },
     };
 })();
 
@@ -114,6 +130,60 @@ window.VoicesVoice = (function () {
     let room = null;
     let isMuted = false;
     let isDeafened = false;
+    let audioCtx = null;
+    const participantAudioNodes = new Map();
+
+    function loadVolumes() {
+        try {
+            const raw = localStorage.getItem("voices_user_volumes");
+            return raw ? JSON.parse(raw) : {};
+        } catch (_) {
+            return {};
+        }
+    }
+
+    function saveVolumes(map) {
+        try {
+            localStorage.setItem("voices_user_volumes", JSON.stringify(map));
+        } catch (_) {}
+    }
+
+    function getUserVolume(userId) {
+        if (!userId) return 1.0;
+        const map = loadVolumes();
+        const v = Number(map[userId]);
+        return Number.isFinite(v) ? Math.max(0, Math.min(2.0, v)) : 1.0;
+    }
+
+    function applyVolumeToNode(userId, vol) {
+        const entry = participantAudioNodes.get(userId);
+        if (!entry) return;
+        if (entry.gainNode) {
+            entry.gainNode.gain.value = isDeafened ? 0 : vol;
+        } else if (entry.el) {
+            entry.el.volume = Math.max(0, Math.min(1.0, vol));
+        }
+    }
+
+    function setUserVolume(userId, volume) {
+        if (!userId) return;
+        const vol = Math.max(0, Math.min(2.0, Number(volume) || 0));
+        const map = loadVolumes();
+        map[userId] = vol;
+        saveVolumes(map);
+        applyVolumeToNode(userId, vol);
+    }
+
+    function getAudioCtx() {
+        if (!audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === "suspended") {
+            audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+    }
 
     async function join(livekitUrl, token, stunUrl, turnUrl, turnUser, turnPass, onSpeakingChange) {
         if (room) {
@@ -156,14 +226,38 @@ window.VoicesVoice = (function () {
             rtcConfig: iceServers.length > 0 ? { iceServers } : undefined,
         });
 
-        room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+        room.on(LivekitClient.RoomEvent.TrackSubscribed, (track, _publication, participant) => {
             if (track.kind === LivekitClient.Track.Kind.Audio) {
+                const uid = participant && participant.identity ? String(participant.identity) : "";
+                const vol = getUserVolume(uid);
                 const el = track.attach();
                 el.autoplay = true;
                 el.playsInline = true;
-                el.volume = 1.0;
                 el.muted = isDeafened;
                 el.dataset.voicesAudio = "1";
+                if (uid) el.dataset.voicesUser = uid;
+
+                let gainNode = null;
+                try {
+                    const ctx = getAudioCtx();
+                    if (ctx) {
+                        const src = ctx.createMediaElementSource(el);
+                        gainNode = ctx.createGain();
+                        gainNode.gain.value = isDeafened ? 0 : vol;
+                        src.connect(gainNode);
+                        gainNode.connect(ctx.destination);
+                        el.volume = 1.0;
+                    } else {
+                        el.volume = Math.max(0, Math.min(1.0, vol));
+                    }
+                } catch (_) {
+                    el.volume = Math.max(0, Math.min(1.0, vol));
+                }
+
+                if (uid) {
+                    participantAudioNodes.set(uid, { el, gainNode });
+                }
+
                 document.body.appendChild(el);
                 if (typeof el.play === "function") {
                     el.play().catch(() => {});
@@ -171,7 +265,11 @@ window.VoicesVoice = (function () {
             }
         });
 
-        room.on(LivekitClient.RoomEvent.TrackUnsubscribed, (track) => {
+        room.on(LivekitClient.RoomEvent.TrackUnsubscribed, (track, _publication, participant) => {
+            const uid = participant && participant.identity ? String(participant.identity) : "";
+            if (uid) {
+                participantAudioNodes.delete(uid);
+            }
             track.detach().forEach((el) => el.remove());
         });
 
@@ -205,23 +303,39 @@ window.VoicesVoice = (function () {
             await room.disconnect();
             room = null;
         }
+        participantAudioNodes.clear();
         document.querySelectorAll("audio[data-voices-audio]").forEach((el) => el.remove());
         if (hadRoom && window.VoicesAudioFX) window.VoicesAudioFX.playLeave();
     }
 
     async function setMuted(muted) {
-        isMuted = !!muted;
+        const next = !!muted;
+        if (next !== isMuted && window.VoicesAudioFX) {
+            if (next) window.VoicesAudioFX.playMute();
+            else window.VoicesAudioFX.playUnmute();
+        }
+        isMuted = next;
         if (room && room.localParticipant) {
             await room.localParticipant.setMicrophoneEnabled(!isMuted);
         }
     }
 
     function setDeafened(deafened) {
-        isDeafened = !!deafened;
+        const next = !!deafened;
+        if (next !== isDeafened && window.VoicesAudioFX) {
+            if (next) window.VoicesAudioFX.playDeafen();
+            else window.VoicesAudioFX.playUndeafen();
+        }
+        isDeafened = next;
         document.querySelectorAll("audio[data-voices-audio]").forEach((el) => {
             el.muted = isDeafened;
         });
+        participantAudioNodes.forEach((entry, uid) => {
+            if (entry.gainNode) {
+                entry.gainNode.gain.value = isDeafened ? 0 : getUserVolume(uid);
+            }
+        });
     }
 
-    return { join, leave, setMuted, setDeafened };
+    return { join, leave, setMuted, setDeafened, setUserVolume, getUserVolume };
 })();
