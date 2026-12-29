@@ -270,6 +270,16 @@ pub struct AddGroupMemberRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupInvitationDto {
+    pub id: Uuid,
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub inviter: UserSummary,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateMemberRoleRequest {
     pub role: GroupRole,
     pub can_manage_channels: Option<bool>,

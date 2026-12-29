@@ -126,7 +126,7 @@ pub async fn send_message(
                             state,
                             target_id,
                             "mention",
-                            &format!("Mentioned in #{}", channel_name),
+                            &format!("#{} kanalında bahsedildin", channel_name),
                             &format!("{}: {}", dto.sender.display_name, preview),
                             Some(channel_id),
                         )

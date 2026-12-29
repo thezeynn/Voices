@@ -5,7 +5,8 @@ use uuid::Uuid;
 use validator::Validate;
 use voices_shared::{
     AddGroupMemberRequest, ChannelDto, CreateChannelRequest, CreateGroupRequest, GroupDetailDto,
-    GroupDto, TransferOwnershipRequest, UpdateGroupRequest, UpdateMemberRoleRequest,
+    GroupDto, GroupInvitationDto, TransferOwnershipRequest, UpdateGroupRequest,
+    UpdateMemberRoleRequest,
 };
 
 use crate::error::{AppError, AppResult};
@@ -70,6 +71,42 @@ pub async fn add_member(
 ) -> AppResult<StatusCode> {
     services::add_member(&state, auth.user_id, group_id, req.user_id).await?;
     Ok(StatusCode::CREATED)
+}
+
+pub async fn invite_member(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(group_id): Path<Uuid>,
+    Json(req): Json<AddGroupMemberRequest>,
+) -> AppResult<(StatusCode, Json<GroupInvitationDto>)> {
+    let inv = services::invite_member(&state, auth.user_id, group_id, req.user_id).await?;
+    Ok((StatusCode::CREATED, Json(inv)))
+}
+
+pub async fn list_invitations(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<GroupInvitationDto>>> {
+    let list = services::list_invitations(&state.db, auth.user_id).await?;
+    Ok(Json(list))
+}
+
+pub async fn accept_invitation(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(invitation_id): Path<Uuid>,
+) -> AppResult<Json<GroupDto>> {
+    let group = services::accept_invitation(&state, auth.user_id, invitation_id).await?;
+    Ok(Json(group))
+}
+
+pub async fn reject_invitation(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(invitation_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    services::reject_invitation(&state.db, auth.user_id, invitation_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn update_member_role(

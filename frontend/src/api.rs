@@ -6,7 +6,8 @@ use voices_shared::{
     AddGroupMemberRequest, ApiErrorResponse, AttachmentDto, AuthResponse, ChangeEmailRequest,
     ChangePasswordRequest, ChangeUsernameRequest, ConversationDto, CreateChannelRequest,
     CreateConversationRequest, CreateGroupRequest, DeleteAccountRequest, EditMessageRequest,
-    FriendListResponse, FriendRequestDto, GroupDetailDto, GroupDto, JoinVoiceResponse,
+    FriendListResponse, FriendRequestDto, GroupDetailDto, GroupDto, GroupInvitationDto,
+    JoinVoiceResponse,
     LoginRequest, MarkReadRequest, MessageDto, NotificationDto, RefreshTokenRequest,
     RegisterRequest, SendFriendRequestDto, SendMessageRequest, SessionInfo,
     ToggleReactionRequest, TransferOwnershipRequest, UpdateChannelRequest, UpdateGroupRequest,
@@ -545,6 +546,29 @@ pub async fn delete_group(group_id: Uuid) -> Result<(), String> {
 
 pub async fn add_group_member(group_id: Uuid, user_id: Uuid) -> Result<(), String> {
     post_json_empty(&format!("/groups/{group_id}/members"), &AddGroupMemberRequest { user_id }).await
+}
+
+pub async fn invite_group_member(
+    group_id: Uuid,
+    user_id: Uuid,
+) -> Result<GroupInvitationDto, String> {
+    post_json(
+        &format!("/groups/{group_id}/invitations"),
+        &AddGroupMemberRequest { user_id },
+    )
+    .await
+}
+
+pub async fn list_group_invitations() -> Result<Vec<GroupInvitationDto>, String> {
+    get_json("/groups/invitations").await
+}
+
+pub async fn accept_group_invitation(invitation_id: Uuid) -> Result<GroupDto, String> {
+    post_json(&format!("/groups/invitations/{invitation_id}/accept"), &()).await
+}
+
+pub async fn reject_group_invitation(invitation_id: Uuid) -> Result<(), String> {
+    post_json_empty(&format!("/groups/invitations/{invitation_id}/reject"), &()).await
 }
 
 pub async fn update_member_role(

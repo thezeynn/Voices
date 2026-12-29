@@ -604,12 +604,17 @@ window.VoicesVoice = (function () {
         if (entry.gainNode) return entry.gainNode;
         try {
             const ctx = getAudioCtx();
-            if (!ctx || !entry.el) return null;
-            const src = ctx.createMediaElementSource(entry.el);
+            if (!ctx || !entry.mediaStreamTrack) return null;
+            const stream = new MediaStream([entry.mediaStreamTrack]);
+            const src = ctx.createMediaStreamSource(stream);
             const gain = ctx.createGain();
             src.connect(gain);
             gain.connect(ctx.destination);
-            entry.el.volume = 1.0;
+            if (entry.el) {
+                entry.el.muted = true;
+                entry.el.volume = 0;
+            }
+            entry.sourceNode = src;
             entry.gainNode = gain;
             return gain;
         } catch (_) {
@@ -622,16 +627,18 @@ window.VoicesVoice = (function () {
         if (!entry) return;
         const prefs = loadAudioPrefs();
         const effective = Math.max(0, Math.min(4.0, vol * (prefs.masterVolume / 100)));
-        if (effective > 1.0) {
-            const gain = ensureGainNode(entry);
-            if (gain) {
+        const gain = ensureGainNode(entry);
+        if (gain) {
+            const ctx = getAudioCtx();
+            if (ctx) {
+                gain.gain.setTargetAtTime(isDeafened ? 0 : effective, ctx.currentTime, 0.015);
+            } else {
                 gain.gain.value = isDeafened ? 0 : effective;
-                return;
             }
+            return;
         }
-        if (entry.gainNode) {
-            entry.gainNode.gain.value = isDeafened ? 0 : effective;
-        } else if (entry.el) {
+        if (entry.el) {
+            entry.el.muted = isDeafened;
             entry.el.volume = isDeafened ? 0 : Math.max(0, Math.min(1.0, effective));
         }
     }
@@ -712,20 +719,30 @@ window.VoicesVoice = (function () {
                 const el = track.attach();
                 el.autoplay = true;
                 el.playsInline = true;
-                el.muted = isDeafened;
-                el.volume = isDeafened ? 0 : Math.max(0, Math.min(1.0, effective));
                 el.dataset.voicesAudio = "1";
                 if (uid) el.dataset.voicesUser = uid;
 
-                const entry = { el, gainNode: null };
+                const entry = {
+                    el,
+                    mediaStreamTrack: track.mediaStreamTrack || null,
+                    sourceNode: null,
+                    gainNode: null,
+                };
                 if (uid) {
                     participantAudioNodes.set(uid, entry);
                 }
-                if (effective > 1.0) {
-                    const gain = ensureGainNode(entry);
-                    if (gain) {
+
+                const gain = ensureGainNode(entry);
+                if (gain) {
+                    const ctx = getAudioCtx();
+                    if (ctx) {
+                        gain.gain.setValueAtTime(isDeafened ? 0 : effective, ctx.currentTime);
+                    } else {
                         gain.gain.value = isDeafened ? 0 : effective;
                     }
+                } else {
+                    el.muted = isDeafened;
+                    el.volume = isDeafened ? 0 : Math.max(0, Math.min(1.0, effective));
                 }
 
                 document.body.appendChild(el);
@@ -739,6 +756,13 @@ window.VoicesVoice = (function () {
         room.on(LivekitClient.RoomEvent.TrackUnsubscribed, (track, _publication, participant) => {
             const uid = participant && participant.identity ? String(participant.identity) : "";
             if (uid) {
+                const entry = participantAudioNodes.get(uid);
+                if (entry) {
+                    try {
+                        if (entry.sourceNode) entry.sourceNode.disconnect();
+                        if (entry.gainNode) entry.gainNode.disconnect();
+                    } catch (_) {}
+                }
                 participantAudioNodes.delete(uid);
             }
             track.detach().forEach((el) => el.remove());

@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use uuid::Uuid;
-use voices_shared::{FriendState, PresenceStatus, SendFriendRequestDto, UserSearchResult};
+use voices_shared::{FriendState, GroupRole, PresenceStatus, SendFriendRequestDto, UserSearchResult, UserSummary};
 
 use crate::api;
 use crate::state::{AppStore, MainScreen};
@@ -9,6 +9,8 @@ use crate::state::{AppStore, MainScreen};
 #[component]
 pub fn FriendsView(store: AppStore) -> impl IntoView {
     let feedback = RwSignal::new(Option::<String>::None);
+    let invite_target = RwSignal::new(Option::<UserSummary>::None);
+    let invite_status = RwSignal::new(Option::<String>::None);
 
     let refresh_friends = move || {
         spawn_local(async move {
@@ -37,6 +39,11 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
         spawn_local(async move {
             if let Ok(conv) = api::open_dm(peer_id).await {
                 let cid = conv.id;
+                store.conversations.update(|list| {
+                    if !list.iter().any(|c| c.id == cid) {
+                        list.insert(0, conv);
+                    }
+                });
                 store.main_screen.set(MainScreen::DirectMessage(cid));
                 spawn_local(async move {
                     if let Ok(convs) = api::list_conversations().await {
@@ -90,13 +97,30 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                         } else {
                             online.into_iter().map(|u| {
                                 let uid = u.id;
+                                let u_click = u.clone();
+                                let u_btn = u.clone();
+                                let has_groups = store.groups.get().iter().any(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin));
                                 view! {
                                     <div class="list-row">
-                                        <div>
+                                        <div style="cursor:pointer;" on:click=move |_| {
+                                            invite_status.set(None);
+                                            invite_target.set(Some(u_click.clone()));
+                                        }>
                                             <strong>{u.display_name}</strong>
                                             <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
                                         </div>
-                                        <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
+                                        <div style="display:flex; gap:6px;">
+                                            <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
+                                            {has_groups.then(|| {
+                                                let u_btn = u_btn.clone();
+                                                view! {
+                                                    <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                                        invite_status.set(None);
+                                                        invite_target.set(Some(u_btn.clone()));
+                                                    }>"Gruba Davet Et"</button>
+                                                }
+                                            })}
+                                        </div>
                                     </div>
                                 }
                             }).collect_view().into_any()
@@ -162,10 +186,16 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                         } else {
                             data.friends.into_iter().map(|u| {
                                 let uid = u.id;
+                                let u_click = u.clone();
+                                let u_btn = u.clone();
+                                let has_groups = store.groups.get().iter().any(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin));
                                 let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
                                     <div class="list-row">
-                                        <div style="display:flex; align-items:center; gap:10px;">
+                                        <div style="display:flex; align-items:center; gap:10px; cursor:pointer;" on:click=move |_| {
+                                            invite_status.set(None);
+                                            invite_target.set(Some(u_click.clone()));
+                                        }>
                                             <span class=status_class></span>
                                             <div>
                                                 <strong>{u.display_name}</strong>
@@ -174,6 +204,15 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                         </div>
                                         <div style="display:flex; gap:6px;">
                                             <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
+                                            {has_groups.then(|| {
+                                                let u_btn = u_btn.clone();
+                                                view! {
+                                                    <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                                        invite_status.set(None);
+                                                        invite_target.set(Some(u_btn.clone()));
+                                                    }>"Gruba Davet Et"</button>
+                                                }
+                                            })}
                                             <button class="btn btn-surface btn-sm" on:click=move |_| {
                                                 spawn_local(async move {
                                                     let _ = api::remove_friend(uid).await;
@@ -194,6 +233,55 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                     }
                 }
             }}
+
+            {move || invite_target.get().map(|u| {
+                let uid = u.id;
+                let invitable_groups: Vec<_> = store.groups.get().into_iter()
+                    .filter(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin))
+                    .collect();
+                view! {
+                    <div class="modal-backdrop" on:click=move |_| invite_target.set(None)>
+                        <div class="modal-card" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                            <h3 style="margin:0;">{format!("{} (@{})", u.display_name, u.username)}</h3>
+                            {move || invite_status.get().map(|m| view! {
+                                <div class="success-banner" style="margin:0;">{m}</div>
+                            })}
+                            <div style="display:flex; flex-direction:column; gap:6px;">
+                                <span style="font-size:12.5px; color:var(--text-secondary); font-weight:600;">"Gruba Davet Et"</span>
+                                {if invitable_groups.is_empty() {
+                                    view! { <p style="font-size:12.5px; color:var(--text-muted); margin:0;">"Davet edebileceğin bir grubun yok. Önce bir grup oluştur."</p> }.into_any()
+                                } else {
+                                    invitable_groups.into_iter().map(|g| {
+                                        let gid = g.id;
+                                        let gname = g.name.clone();
+                                        view! {
+                                            <div class="list-row" style="padding:8px 10px;">
+                                                <span>{g.name}</span>
+                                                <button class="btn btn-primary btn-sm" on:click=move |_| {
+                                                    let gn = gname.clone();
+                                                    spawn_local(async move {
+                                                        match api::invite_group_member(gid, uid).await {
+                                                            Ok(_) => invite_status.set(Some(format!("'{}' grubuna davet gönderildi.", gn))),
+                                                            Err(e) => invite_status.set(Some(e)),
+                                                        }
+                                                    });
+                                                }>"Davet Et"</button>
+                                            </div>
+                                        }
+                                    }).collect_view().into_any()
+                                }}
+                            </div>
+                            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                                <button class="btn btn-primary btn-sm" on:click=move |_| {
+                                    invite_target.set(None);
+                                    open_dm(uid);
+                                }>"Mesaj Gönder"</button>
+                                <button class="btn btn-surface btn-sm" on:click=move |_| invite_target.set(None)>"Kapat"</button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
         </div>
     }
 }

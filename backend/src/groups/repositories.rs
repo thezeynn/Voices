@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 use voices_shared::{
-    ChannelDto, ChannelType, GroupDetailDto, GroupDto, GroupMemberDto, GroupRole,
-    VoiceParticipantDto,
+    ChannelDto, ChannelType, GroupDetailDto, GroupDto, GroupInvitationDto, GroupMemberDto,
+    GroupRole, VoiceParticipantDto,
 };
 
 use crate::error::{AppError, AppResult};
@@ -122,7 +122,7 @@ pub async fn create_group_tx(
     owner_id: Uuid,
     name: &str,
     description: &str,
-    member_ids: &[Uuid],
+    _member_ids: &[Uuid],
 ) -> AppResult<Uuid> {
     let mut tx = db.begin().await?;
     let group_id: Uuid = sqlx::query_scalar(
@@ -141,18 +141,6 @@ pub async fn create_group_tx(
     .bind(owner_id)
     .execute(&mut *tx)
     .await?;
-
-    for &uid in member_ids {
-        if uid != owner_id {
-            sqlx::query(
-                "INSERT INTO group_members (group_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING",
-            )
-            .bind(group_id)
-            .bind(uid)
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
 
     // Create default #sohbet text channel and Sesli Sohbet voice channel
     sqlx::query(
@@ -396,4 +384,152 @@ async fn hydrate_channel(
         voice_participants,
         created_at: c.created_at,
     })
+}
+
+#[derive(Debug, FromRow)]
+struct GroupInvitationRow {
+    id: Uuid,
+    group_id: Uuid,
+    group_name: String,
+    inviter_id: Uuid,
+    status: String,
+    created_at: DateTime<Utc>,
+}
+
+pub async fn is_group_member(db: &PgPool, group_id: Uuid, user_id: Uuid) -> AppResult<bool> {
+    let exists: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT user_id FROM group_members WHERE group_id = $1 AND user_id = $2",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(exists.is_some())
+}
+
+pub async fn has_pending_invitation(db: &PgPool, group_id: Uuid, invitee_id: Uuid) -> AppResult<bool> {
+    let exists: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM group_invitations WHERE group_id = $1 AND invitee_id = $2 AND status = 'pending'",
+    )
+    .bind(group_id)
+    .bind(invitee_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(exists.is_some())
+}
+
+pub async fn create_group_invitation(
+    db: &PgPool,
+    group_id: Uuid,
+    inviter_id: Uuid,
+    invitee_id: Uuid,
+) -> AppResult<Uuid> {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO group_invitations (group_id, inviter_id, invitee_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(group_id)
+    .bind(inviter_id)
+    .bind(invitee_id)
+    .fetch_one(db)
+    .await?;
+    Ok(id)
+}
+
+pub async fn get_group_invitation_dto(db: &PgPool, invitation_id: Uuid) -> AppResult<GroupInvitationDto> {
+    let row = sqlx::query_as::<_, GroupInvitationRow>(
+        r#"
+        SELECT gi.id, gi.group_id, g.name AS group_name, gi.inviter_id, gi.status, gi.created_at
+        FROM group_invitations gi
+        JOIN groups g ON g.id = gi.group_id
+        WHERE gi.id = $1
+        "#,
+    )
+    .bind(invitation_id)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Grup daveti bulunamadı".into()))?;
+
+    let inviter = get_user_summary(db, row.inviter_id, false).await?;
+    Ok(GroupInvitationDto {
+        id: row.id,
+        group_id: row.group_id,
+        group_name: row.group_name,
+        inviter,
+        status: row.status,
+        created_at: row.created_at,
+    })
+}
+
+pub async fn list_incoming_invitations(db: &PgPool, user_id: Uuid) -> AppResult<Vec<GroupInvitationDto>> {
+    let rows = sqlx::query_as::<_, GroupInvitationRow>(
+        r#"
+        SELECT gi.id, gi.group_id, g.name AS group_name, gi.inviter_id, gi.status, gi.created_at
+        FROM group_invitations gi
+        JOIN groups g ON g.id = gi.group_id
+        WHERE gi.invitee_id = $1 AND gi.status = 'pending'
+        ORDER BY gi.created_at DESC
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let inviter = get_user_summary(db, r.inviter_id, false).await?;
+        out.push(GroupInvitationDto {
+            id: r.id,
+            group_id: r.group_id,
+            group_name: r.group_name,
+            inviter,
+            status: r.status,
+            created_at: r.created_at,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn get_invitation_details(
+    db: &PgPool,
+    invitation_id: Uuid,
+) -> AppResult<(Uuid, Uuid, String)> {
+    sqlx::query_as::<_, (Uuid, Uuid, String)>(
+        "SELECT group_id, invitee_id, status FROM group_invitations WHERE id = $1",
+    )
+    .bind(invitation_id)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Grup daveti bulunamadı".into()))
+}
+
+pub async fn accept_invitation_tx(
+    db: &PgPool,
+    invitation_id: Uuid,
+    group_id: Uuid,
+    invitee_id: Uuid,
+) -> AppResult<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE group_invitations SET status = 'accepted', updated_at = NOW() WHERE id = $1")
+        .bind(invitation_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "INSERT INTO group_members (group_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(group_id)
+    .bind(invitee_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn reject_invitation(db: &PgPool, invitation_id: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE group_invitations SET status = 'rejected', updated_at = NOW() WHERE id = $1")
+        .bind(invitation_id)
+        .execute(db)
+        .await?;
+    Ok(())
 }

@@ -1031,108 +1031,136 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
             <div class="card">
                 <h3 style="margin-bottom:10px;">"Bağlı Katılımcılar"</h3>
                 {move || {
-                    let parts = store.voice_participants.get();
-                    if parts.is_empty() {
+                    if store.voice_participants.get().is_empty() {
                         view! { <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p> }.into_any()
                     } else {
-                        parts.into_iter().map(|p| {
-                            let me_id = store.current_user.get_untracked().map(|u| u.id);
-                            let is_other = Some(p.user.id) != me_id;
-                            let uid_str = p.user.id.to_string();
-                            let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
-                            let vol_pct = RwSignal::new(initial_vol);
-                            let img_err = RwSignal::new(false);
-                            let speaking_style = if p.is_speaking {
-                                "border-color: var(--success);"
-                            } else {
-                                ""
-                            };
-                            let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                            let avatar = p.user.avatar_url.map(|u| api::resolve_media_url(&u));
-                            let avatar_style = if p.is_speaking {
-                                "box-shadow: 0 0 0 2px var(--success);"
-                            } else {
-                                ""
-                            };
-                            let mic_style = if p.is_muted {
-                                "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
-                            } else {
-                                "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
-                            };
-                            let deaf_style = if p.is_deafened {
-                                "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
-                            } else {
-                                "display:inline-flex; align-items:center; gap:4px; color:var(--text-secondary);"
-                            };
-                            view! {
-                                <div class="list-row" style=speaking_style>
-                                    <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-                                        <div class="avatar sm" style=avatar_style>
-                                            {move || match avatar.clone() {
-                                                Some(src) if !img_err.get() => view! {
-                                                    <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
-                                                }.into_any(),
-                                                _ => view! { <span>{initial.clone()}</span> }.into_any(),
-                                            }}
-                                        </div>
-                                        <div style="min-width:0;">
-                                            <strong>{p.user.display_name}</strong>
-                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", p.user.username)}</span>
-                                        </div>
-                                    </div>
-                                    <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
-                                        {is_other.then(|| {
-                                            let uid_for_slider = uid_str.clone();
-                                            view! {
-                                                <div
-                                                    style="display:flex; align-items:center; gap:6px; background:var(--bg-elevated, rgba(255,255,255,0.04)); padding:3px 8px; border-radius:6px;"
-                                                    title="Kullanıcı Ses Seviyesi"
-                                                >
-                                                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
-                                                        <path d="M2 6h3l4-3v10L5 10H2z"/>
-                                                        <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
-                                                    </svg>
-                                                    <input
-                                                        type="range"
-                                                        min="0"
-                                                        max="200"
-                                                        step="5"
-                                                        style="width:72px; accent-color:var(--accent); cursor:pointer;"
-                                                        prop:value=move || vol_pct.get().to_string()
-                                                        on:input=move |ev| {
-                                                            let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
-                                                            vol_pct.set(val);
-                                                            voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
-                                                        }
-                                                    />
-                                                    <span style="min-width:34px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
-                                                        {move || format!("{}%", vol_pct.get())}
-                                                    </span>
-                                                </div>
+                        view! {
+                            <For
+                                each=move || store.voice_participants.get()
+                                key=|p| p.user.id
+                                children=move |p| {
+                                    let pid = p.user.id;
+                                    let me_id = store.current_user.get_untracked().map(|u| u.id);
+                                    let is_other = Some(pid) != me_id;
+                                    let uid_str = pid.to_string();
+                                    let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
+                                    let vol_pct = RwSignal::new(initial_vol);
+                                    let img_err = RwSignal::new(false);
+                                    let live_state = Memo::new(move |_| {
+                                        store
+                                            .voice_participants
+                                            .get()
+                                            .into_iter()
+                                            .find(|x| x.user.id == pid)
+                                            .map(|x| (x.is_speaking, x.is_muted, x.is_deafened))
+                                            .unwrap_or((false, false, false))
+                                    });
+                                    let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                    let avatar = p.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                    let display_name = p.user.display_name.clone();
+                                    let username = p.user.username.clone();
+                                    view! {
+                                        <div class="list-row" style=move || {
+                                            if live_state.get().0 {
+                                                "border-color: var(--success);"
+                                            } else {
+                                                ""
                                             }
-                                        })}
-                                        {p.is_speaking.then(|| view! { <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span> })}
-                                        <span style=mic_style title=if p.is_muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
-                                            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
-                                                <path d="M3 8a5 5 0 0 0 10 0"/>
-                                                <path d="M8 13v2"/>
-                                                {p.is_muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                            </svg>
-                                            {if p.is_muted { "Kapalı" } else { "Açık" }}
-                                        </span>
-                                        <span style=deaf_style title=if p.is_deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
-                                            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
-                                                <rect x="2" y="9" width="2.5" height="4" rx="1"/>
-                                                <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
-                                                {p.is_deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                            </svg>
-                                        </span>
-                                    </div>
-                                </div>
-                            }
-                        }).collect_view().into_any()
+                                        }>
+                                            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                                                <div class="avatar sm" style=move || {
+                                                    if live_state.get().0 {
+                                                        "box-shadow: 0 0 0 2px var(--success);"
+                                                    } else {
+                                                        ""
+                                                    }
+                                                }>
+                                                    {move || match avatar.clone() {
+                                                        Some(src) if !img_err.get() => view! {
+                                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                        }.into_any(),
+                                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
+                                                    }}
+                                                </div>
+                                                <div style="min-width:0;">
+                                                    <strong>{display_name.clone()}</strong>
+                                                    <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", username)}</span>
+                                                </div>
+                                            </div>
+                                            <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
+                                                {is_other.then(|| {
+                                                    let uid_for_slider = uid_str.clone();
+                                                    view! {
+                                                        <div
+                                                            style="display:flex; align-items:center; gap:6px; background:var(--bg-elevated, rgba(255,255,255,0.04)); padding:3px 8px; border-radius:6px;"
+                                                            title="Kullanıcı Ses Seviyesi"
+                                                        >
+                                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
+                                                                <path d="M2 6h3l4-3v10L5 10H2z"/>
+                                                                <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
+                                                            </svg>
+                                                            <input
+                                                                type="range"
+                                                                min="0"
+                                                                max="200"
+                                                                step="5"
+                                                                style="width:72px; accent-color:var(--accent); cursor:pointer;"
+                                                                prop:value=move || vol_pct.get().to_string()
+                                                                on:input=move |ev| {
+                                                                    let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
+                                                                    vol_pct.set(val);
+                                                                    voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
+                                                                }
+                                                            />
+                                                            <span style="min-width:34px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
+                                                                {move || format!("{}%", vol_pct.get())}
+                                                            </span>
+                                                        </div>
+                                                    }
+                                                })}
+                                                {move || live_state.get().0.then(|| view! {
+                                                    <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span>
+                                                })}
+                                                {move || {
+                                                    let (_, muted, deafened) = live_state.get();
+                                                    let mic_style = if muted {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
+                                                    } else {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
+                                                    };
+                                                    let deaf_style = if deafened {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
+                                                    } else {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--text-secondary);"
+                                                    };
+                                                    view! {
+                                                        <>
+                                                            <span style=mic_style title=if muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
+                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                                                    <path d="M3 8a5 5 0 0 0 10 0"/>
+                                                                    <path d="M8 13v2"/>
+                                                                    {muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                                                </svg>
+                                                                {if muted { "Kapalı" } else { "Açık" }}
+                                                            </span>
+                                                            <span style=deaf_style title=if deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
+                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                                                    {deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                                                </svg>
+                                                            </span>
+                                                        </>
+                                                    }
+                                                }}
+                                            </div>
+                                        </div>
+                                    }
+                                }
+                            />
+                        }.into_any()
                     }
                 }}
             </div>

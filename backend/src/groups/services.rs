@@ -1,8 +1,9 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 use voices_shared::{
-    ChannelDto, CreateChannelRequest, CreateGroupRequest, GroupDetailDto, GroupDto, GroupRole,
-    TransferOwnershipRequest, UpdateGroupRequest, UpdateMemberRoleRequest, WsEvent,
+    ChannelDto, CreateChannelRequest, CreateGroupRequest, GroupDetailDto, GroupDto,
+    GroupInvitationDto, GroupRole, TransferOwnershipRequest, UpdateGroupRequest,
+    UpdateMemberRoleRequest, WsEvent,
 };
 
 use crate::error::{AppError, AppResult};
@@ -31,20 +32,7 @@ pub async fn create_group(
 
     for &member_id in &req.member_ids {
         if member_id != owner_id {
-            if let Ok(member_group) = repositories::get_group_dto(&state.db, member_id, group_id).await {
-                state
-                    .ws_hub
-                    .send_to_user(member_id, &WsEvent::GroupCreated(member_group));
-            }
-            let _ = notif_service::create_and_push(
-                state,
-                member_id,
-                "group_invite",
-                "Added to Group",
-                &format!("You were added to group '{}'", detail.group.name),
-                Some(group_id),
-            )
-            .await;
+            let _ = invite_member(state, owner_id, group_id, member_id).await;
         }
     }
 
@@ -109,37 +97,113 @@ pub async fn add_member(
     group_id: Uuid,
     target_user_id: Uuid,
 ) -> AppResult<()> {
+    invite_member(state, actor_id, group_id, target_user_id).await?;
+    Ok(())
+}
+
+pub async fn invite_member(
+    state: &AppState,
+    actor_id: Uuid,
+    group_id: Uuid,
+    target_user_id: Uuid,
+) -> AppResult<GroupInvitationDto> {
+    if actor_id == target_user_id {
+        return Err(AppError::BadRequest("Kendini gruba davet edemezsin".into()));
+    }
+
     let perms = repositories::get_member_perms(&state.db, group_id, actor_id).await?;
     if !matches!(perms.role, GroupRole::Owner | GroupRole::Admin) && !perms.can_invite_members {
         return Err(AppError::Forbidden(
-            "You do not have permission to add members".into(),
+            "Üye davet etme yetkiniz yok".into(),
         ));
     }
 
-    repositories::insert_group_member(&state.db, group_id, target_user_id).await?;
-    let user = user_repo::get_user_summary(&state.db, target_user_id, false).await?;
+    if repositories::is_group_member(&state.db, group_id, target_user_id).await? {
+        return Err(AppError::Conflict("Kullanıcı zaten bu grubun üyesi".into()));
+    }
+
+    if repositories::has_pending_invitation(&state.db, group_id, target_user_id).await? {
+        return Err(AppError::Conflict("Bu kullanıcıya zaten bekleyen bir grup daveti var".into()));
+    }
+
+    let inv_id =
+        repositories::create_group_invitation(&state.db, group_id, actor_id, target_user_id)
+            .await?;
+    let dto = repositories::get_group_invitation_dto(&state.db, inv_id).await?;
+
+    state
+        .ws_hub
+        .send_to_user(target_user_id, &WsEvent::GroupInvited(dto.clone()));
+
+    let _ = notif_service::create_and_push(
+        state,
+        target_user_id,
+        "group_invite",
+        "Grup Daveti",
+        &format!(
+            "{} (@{}) seni '{}' grubuna davet etti",
+            dto.inviter.display_name, dto.inviter.username, dto.group_name
+        ),
+        Some(inv_id),
+    )
+    .await;
+
+    Ok(dto)
+}
+
+pub async fn list_invitations(db: &PgPool, user_id: Uuid) -> AppResult<Vec<GroupInvitationDto>> {
+    repositories::list_incoming_invitations(db, user_id).await
+}
+
+pub async fn accept_invitation(
+    state: &AppState,
+    user_id: Uuid,
+    invitation_id: Uuid,
+) -> AppResult<GroupDto> {
+    let (group_id, invitee_id, status) =
+        repositories::get_invitation_details(&state.db, invitation_id).await?;
+    if invitee_id != user_id {
+        return Err(AppError::Forbidden(
+            "Bu daveti yalnızca davet edilen kişi kabul edebilir".into(),
+        ));
+    }
+    if status != "pending" {
+        return Err(AppError::BadRequest("Grup daveti artık beklemede değil".into()));
+    }
+
+    repositories::accept_invitation_tx(&state.db, invitation_id, group_id, invitee_id).await?;
+
+    let user = user_repo::get_user_summary(&state.db, invitee_id, false).await?;
     let members = repositories::list_group_member_ids(&state.db, group_id).await?;
     state.ws_hub.send_to_users(
         &members,
         &WsEvent::GroupMemberAdded { group_id, user },
     );
 
-    if let Ok(group_dto) = repositories::get_group_dto(&state.db, target_user_id, group_id).await {
-        state
-            .ws_hub
-            .send_to_user(target_user_id, &WsEvent::GroupCreated(group_dto.clone()));
-        let _ = notif_service::create_and_push(
-            state,
-            target_user_id,
-            "group_invite",
-            "Added to Group",
-            &format!("You were added to '{}'", group_dto.name),
-            Some(group_id),
-        )
-        .await;
-    }
+    let group_dto = repositories::get_group_dto(&state.db, invitee_id, group_id).await?;
+    state
+        .ws_hub
+        .send_to_user(invitee_id, &WsEvent::GroupCreated(group_dto.clone()));
 
-    Ok(())
+    Ok(group_dto)
+}
+
+pub async fn reject_invitation(
+    db: &PgPool,
+    user_id: Uuid,
+    invitation_id: Uuid,
+) -> AppResult<()> {
+    let (_group_id, invitee_id, status) =
+        repositories::get_invitation_details(db, invitation_id).await?;
+    if invitee_id != user_id {
+        return Err(AppError::Forbidden(
+            "Bu daveti yalnızca davet edilen kişi reddedebilir".into(),
+        ));
+    }
+    if status != "pending" {
+        return Err(AppError::BadRequest("Grup daveti artık beklemede değil".into()));
+    }
+    repositories::reject_invitation(db, invitation_id).await
 }
 
 pub async fn update_member_role(

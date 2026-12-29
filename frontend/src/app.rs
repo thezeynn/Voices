@@ -90,6 +90,7 @@ fn merge_message_lists(
             merged.push(m.clone());
         }
     }
+    merged.sort_by_key(|m| (m.created_at, m.id));
     merged
 }
 
@@ -174,6 +175,11 @@ pub fn App() -> impl IntoView {
         spawn_local(async move {
             if let Ok(n) = api::list_notifications().await {
                 store.notifications.set(n);
+            }
+        });
+        spawn_local(async move {
+            if let Ok(invs) = api::list_group_invitations().await {
+                store.group_invitations.set(invs);
             }
         });
         spawn_local(async move {
@@ -289,6 +295,11 @@ fn MainShell(store: AppStore) -> impl IntoView {
     let member_action_msg = RwSignal::new(Option::<String>::None);
     let open_dm = move |conv_id: Uuid| {
         store.main_screen.set(MainScreen::DirectMessage(conv_id));
+        store.conversations.update(|convs| {
+            if let Some(c) = convs.iter_mut().find(|c| c.id == conv_id) {
+                c.unread_count = 0;
+            }
+        });
         let cached = store
             .message_cache
             .get_untracked()
@@ -454,7 +465,14 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         </button>
                         <button
                             class=move || if matches!(store.main_screen.get(), MainScreen::DirectMessages | MainScreen::DirectMessage(_)) { "nav-item active" } else { "nav-item" }
-                            on:click=move |_| store.main_screen.set(MainScreen::DirectMessages)
+                            on:click=move |_| {
+                                store.main_screen.set(MainScreen::DirectMessages);
+                                spawn_local(async move {
+                                    if let Ok(convs) = api::list_conversations().await {
+                                        store.conversations.set(convs);
+                                    }
+                                });
+                            }
                         >
                             <span class="nav-label">
                                 <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H6l-3.5 2.5V4.5a1 1 0 0 1 1-1z"/></svg>
@@ -467,14 +485,25 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         </button>
                         <button
                             class=move || if store.main_screen.get() == MainScreen::Notifications { "nav-item active" } else { "nav-item" }
-                            on:click=move |_| store.main_screen.set(MainScreen::Notifications)
+                            on:click=move |_| {
+                                store.main_screen.set(MainScreen::Notifications);
+                                spawn_local(async move {
+                                    if let Ok(n) = api::list_notifications().await {
+                                        store.notifications.set(n);
+                                    }
+                                    if let Ok(invs) = api::list_group_invitations().await {
+                                        store.group_invitations.set(invs);
+                                    }
+                                });
+                            }
                         >
                             <span class="nav-label">
                                 <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6.5a4 4 0 1 1 8 0c0 3 1.5 4.5 1.5 4.5H2.5S4 9.5 4 6.5z"/><path d="M6.5 13a1.5 1.5 0 0 0 3 0"/></svg>
                                 "Bildirimler"
                             </span>
                             {move || {
-                                let unread = store.notifications.get().iter().filter(|n| !n.is_read).count();
+                                let unread = store.notifications.get().iter().filter(|n| !n.is_read).count()
+                                    + store.group_invitations.get().len();
                                 (unread > 0).then(|| view! { <span class="badge">{unread}</span> })
                             }}
                         </button>
@@ -1219,6 +1248,33 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             })}
                             {move || member_action_msg.get().map(|m| view! {
                                 <div style="font-size:12.5px; color:var(--accent);">{m}</div>
+                            })}
+                            {(!is_me).then(|| {
+                                let invitable_groups: Vec<_> = store.groups.get().into_iter()
+                                    .filter(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin))
+                                    .collect();
+                                (!invitable_groups.is_empty()).then(|| view! {
+                                    <div style="display:flex; flex-direction:column; gap:6px; border-top:1px solid var(--border); padding-top:8px;">
+                                        <span style="font-size:12px; color:var(--text-secondary); font-weight:600;">"Gruba Davet Et"</span>
+                                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                            {invitable_groups.into_iter().map(|g| {
+                                                let gid = g.id;
+                                                let gname = g.name.clone();
+                                                view! {
+                                                    <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                                        let gn = gname.clone();
+                                                        spawn_local(async move {
+                                                            match api::invite_group_member(gid, uid).await {
+                                                                Ok(_) => member_action_msg.set(Some(format!("'{}' grubuna davet gönderildi.", gn))),
+                                                                Err(e) => member_action_msg.set(Some(e)),
+                                                            }
+                                                        });
+                                                    }>{format!("+ {}", g.name)}</button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    </div>
+                                })
                             })}
                             <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
                                 {(!is_me).then(|| view! {

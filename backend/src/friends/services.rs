@@ -80,8 +80,8 @@ pub async fn send_friend_request(
             state,
             target_id,
             "friend_request",
-            "New Friend Request",
-            &format!("{} (@{}) sent you a friend request", dto.sender.display_name, dto.sender.username),
+            "Yeni Arkadaşlık İsteği",
+            &format!("{} (@{}) sana arkadaşlık isteği gönderdi", dto.sender.display_name, dto.sender.username),
             Some(req_id),
         )
         .await;
@@ -129,8 +129,8 @@ pub async fn accept_friend_request(
         state,
         sender_id,
         "friend_accepted",
-        "Friend Request Accepted",
-        &format!("{} (@{}) accepted your friend request", accepter.display_name, accepter.username),
+        "Arkadaşlık İsteği Kabul Edildi",
+        &format!("{} (@{}) arkadaşlık isteğini kabul etti", accepter.display_name, accepter.username),
         Some(receiver_id),
     )
     .await;

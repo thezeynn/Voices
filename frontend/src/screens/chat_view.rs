@@ -12,8 +12,7 @@ use crate::voice_bridge;
 use crate::ws;
 
 fn format_local_hhmm(dt: chrono::DateTime<chrono::Utc>) -> String {
-    let adjusted_ms = dt.timestamp_millis() + api::clock_offset_ms();
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(adjusted_ms as f64));
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(dt.timestamp_millis() as f64));
     format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
 }
 
@@ -173,6 +172,7 @@ pub fn ChatView(
                         } else {
                             list.push(msg.clone());
                         }
+                        list.sort_by_key(|m| (m.created_at, m.id));
                     });
                     if let Some(k) = cache_key {
                         store.message_cache.update(|c| {
@@ -184,6 +184,7 @@ pub fn ChatView(
                             } else {
                                 list.push(msg);
                             }
+                            list.sort_by_key(|m| (m.created_at, m.id));
                         });
                     }
                 }

@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::dto::{
-    ChannelDto, FriendRequestDto, GroupDto, MessageDto, NotificationDto, UserSummary,
-    VoiceParticipantDto,
+    ChannelDto, FriendRequestDto, GroupDto, GroupInvitationDto, MessageDto, NotificationDto,
+    UserSummary, VoiceParticipantDto,
 };
 use crate::types::PresenceStatus;
 
@@ -77,6 +77,8 @@ pub enum WsEvent {
     // Server -> Client: Groups & Channels
     #[serde(rename = "group.created")]
     GroupCreated(GroupDto),
+    #[serde(rename = "group.invited")]
+    GroupInvited(GroupInvitationDto),
     #[serde(rename = "group.deleted")]
     GroupDeleted { group_id: Uuid },
     #[serde(rename = "group.member_added")]

@@ -188,6 +188,7 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                     } else {
                         list.push(msg.clone());
                     }
+                    list.sort_by_key(|m| (m.created_at, m.id));
                 });
             }
             let screen = store.main_screen.get_untracked();
@@ -217,7 +218,29 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                     } else {
                         list.push(msg.clone());
                     }
+                    list.sort_by_key(|m| (m.created_at, m.id));
                 });
+            }
+            if let Some(cid) = msg.conversation_id {
+                let mut found = false;
+                store.conversations.update(|convs| {
+                    if let Some(c) = convs.iter_mut().find(|c| c.id == cid) {
+                        found = true;
+                        c.updated_at = msg.created_at;
+                        c.last_message = Some(msg.clone());
+                        if Some(msg.sender.id) != me_id && !matches_active {
+                            c.unread_count += 1;
+                        }
+                        convs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                    }
+                });
+                if !found {
+                    spawn_local(async move {
+                        if let Ok(convs) = api::list_conversations().await {
+                            store.conversations.set(convs);
+                        }
+                    });
+                }
             }
             store.typing_indicator.set(None);
         }
@@ -348,6 +371,13 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                     store.group_cache.update(|c| {
                         c.insert(gid, detail);
                     });
+                }
+            });
+        }
+        WsEvent::GroupInvited(inv) => {
+            store.group_invitations.update(|list| {
+                if !list.iter().any(|x| x.id == inv.id) {
+                    list.insert(0, inv);
                 }
             });
         }

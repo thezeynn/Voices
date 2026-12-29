@@ -390,6 +390,40 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
     }
 }
 
+fn localize_notif_title(title: &str) -> String {
+    match title {
+        "New Friend Request" => "Yeni Arkadaşlık İsteği".to_string(),
+        "Friend Request Accepted" => "Arkadaşlık İsteği Kabul Edildi".to_string(),
+        "Added to Group" => "Gruba Eklendin".to_string(),
+        t if t.starts_with("Message from ") => {
+            format!("{} sana mesaj gönderdi", &t["Message from ".len()..])
+        }
+        t if t.starts_with("Mentioned in #") => {
+            format!("#{} kanalında bahsedildin", &t["Mentioned in #".len()..])
+        }
+        other => other.to_string(),
+    }
+}
+
+fn localize_notif_body(body: &str) -> String {
+    if body == "Sent an attachment" {
+        return "Bir ek gönderdi".to_string();
+    }
+    if let Some(rest) = body.strip_suffix(" sent you a friend request") {
+        return format!("{rest} sana arkadaşlık isteği gönderdi");
+    }
+    if let Some(rest) = body.strip_suffix(" accepted your friend request") {
+        return format!("{rest} arkadaşlık isteğini kabul etti");
+    }
+    if let Some(rest) = body.strip_prefix("You were added to group ") {
+        return format!("{rest} grubuna eklendin");
+    }
+    if let Some(rest) = body.strip_prefix("You were added to ") {
+        return format!("{rest} grubuna eklendin");
+    }
+    body.to_string()
+}
+
 #[component]
 pub fn NotificationsView(store: AppStore) -> impl IntoView {
     view! {
@@ -406,16 +440,70 @@ pub fn NotificationsView(store: AppStore) -> impl IntoView {
         </div>
         <div class="center-body">
             {move || {
+                let invites = store.group_invitations.get();
+                (!invites.is_empty()).then(|| view! {
+                    <div class="card" style="margin-bottom:14px;">
+                        <h3 style="margin-bottom:10px;">"Bekleyen Grup Davetleri"</h3>
+                        {invites.into_iter().map(|inv| {
+                            let inv_id = inv.id;
+                            let gname = inv.group_name.clone();
+                            view! {
+                                <div class="list-row">
+                                    <div>
+                                        <strong>{inv.group_name}</strong>
+                                        <div style="font-size:13px; color:var(--text-secondary);">
+                                            {format!("{} (@{}) seni bu gruba davet etti", inv.inviter.display_name, inv.inviter.username)}
+                                        </div>
+                                    </div>
+                                    <div style="display:flex; gap:6px;">
+                                        <button class="btn btn-success btn-sm" on:click=move |_| {
+                                            let gn = gname.clone();
+                                            spawn_local(async move {
+                                                match api::accept_group_invitation(inv_id).await {
+                                                    Ok(group) => {
+                                                        store.group_invitations.update(|l| l.retain(|x| x.id != inv_id));
+                                                        store.groups.update(|gs| {
+                                                            if !gs.iter().any(|g| g.id == group.id) {
+                                                                gs.push(group);
+                                                            }
+                                                        });
+                                                        store.show_toast(false, format!("'{}' grubuna katıldın.", gn));
+                                                    }
+                                                    Err(e) => store.show_toast(true, e),
+                                                }
+                                            });
+                                        }>"Kabul Et"</button>
+                                        <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                            spawn_local(async move {
+                                                match api::reject_group_invitation(inv_id).await {
+                                                    Ok(_) => {
+                                                        store.group_invitations.update(|l| l.retain(|x| x.id != inv_id));
+                                                        store.show_toast(false, "Grup daveti reddedildi.");
+                                                    }
+                                                    Err(e) => store.show_toast(true, e),
+                                                }
+                                            });
+                                        }>"Reddet"</button>
+                                    </div>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </div>
+                })
+            }}
+            {move || {
                 let list = store.notifications.get();
-                if list.is_empty() {
+                if list.is_empty() && store.group_invitations.get().is_empty() {
                     view! { <p style="color:var(--text-secondary);">"Henüz bildirim yok."</p> }.into_any()
                 } else {
                     list.into_iter().map(|n| {
+                        let title = localize_notif_title(&n.title);
+                        let body = localize_notif_body(&n.body);
                         view! {
                             <div class="list-row">
                                 <div>
-                                    <strong>{n.title}</strong>
-                                    <div style="font-size:13px; color:var(--text-secondary);">{n.body}</div>
+                                    <strong>{title}</strong>
+                                    <div style="font-size:13px; color:var(--text-secondary);">{body}</div>
                                 </div>
                                 {(!n.is_read).then(|| view! { <span class="badge">"Yeni"</span> })}
                             </div>

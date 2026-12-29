@@ -109,8 +109,8 @@ pub async fn send_message(
             state,
             peer_id,
             "direct_message",
-            &format!("Message from {}", dto.sender.display_name),
-            if preview.is_empty() { "Sent an attachment" } else { &preview },
+            &format!("{} sana mesaj gönderdi", dto.sender.display_name),
+            if preview.is_empty() { "Bir ek gönderdi" } else { &preview },
             Some(conversation_id),
         )
         .await;
