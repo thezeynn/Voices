@@ -177,6 +177,37 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
         .await;
 
         broadcast_presence_to_peers(&state, user_id, WsEvent::UserOffline { user_id }).await;
+
+        // Clean up any active voice sessions if the user disconnected without leaving cleanly
+        if let Ok(left_channels) = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE voice_sessions SET left_at = NOW() WHERE user_id = $1 AND left_at IS NULL RETURNING channel_id",
+        )
+        .bind(user_id)
+        .fetch_all(&state.db)
+        .await
+        {
+            for channel_id in left_channels {
+                if let Ok(group_id) =
+                    sqlx::query_scalar::<_, Uuid>("SELECT group_id FROM channels WHERE id = $1")
+                        .bind(channel_id)
+                        .fetch_one(&state.db)
+                        .await
+                {
+                    if let Ok(members) =
+                        crate::groups::repositories::list_group_member_ids(&state.db, group_id)
+                            .await
+                    {
+                        state.ws_hub.send_to_users(
+                            &members,
+                            &WsEvent::VoiceUserLeft {
+                                channel_id,
+                                user_id,
+                            },
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

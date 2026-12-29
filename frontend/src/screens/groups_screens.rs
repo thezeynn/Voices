@@ -562,7 +562,7 @@ fn default_volume_pct() -> i32 {
 }
 
 fn default_noise_gate() -> i32 {
-    22
+    8
 }
 
 impl Default for AudioPrefsState {
@@ -576,7 +576,7 @@ impl Default for AudioPrefsState {
             audio_quality: "high".into(),
             mic_volume: 100,
             master_volume: 100,
-            noise_gate_threshold: 22,
+            noise_gate_threshold: 8,
         }
     }
 }

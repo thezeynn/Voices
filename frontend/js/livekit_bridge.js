@@ -156,7 +156,7 @@ window.VoicesVoice = (function () {
                 audioQuality: parsed.audioQuality === "speech" ? "speech" : "high",
                 micVolume: Number.isFinite(micVol) ? Math.max(0, Math.min(200, micVol)) : 100,
                 masterVolume: Number.isFinite(masterVol) ? Math.max(0, Math.min(200, masterVol)) : 100,
-                noiseGateThreshold: Number.isFinite(gate) ? Math.max(0, Math.min(100, gate)) : 22,
+                noiseGateThreshold: Number.isFinite(gate) ? Math.max(0, Math.min(100, gate)) : 8,
             };
         } catch (_) {
             return {
@@ -168,7 +168,7 @@ window.VoicesVoice = (function () {
                 audioQuality: "high",
                 micVolume: 100,
                 masterVolume: 100,
-                noiseGateThreshold: 22,
+                noiseGateThreshold: 8,
             };
         }
     }
@@ -286,7 +286,6 @@ window.VoicesVoice = (function () {
                 autoGainControl: true,
                 channelCount: 1,
                 sampleRate: 48000,
-                latency: 0,
             },
         });
 
@@ -298,7 +297,8 @@ window.VoicesVoice = (function () {
                 track: rawStream.getAudioTracks()[0],
                 ctx: null,
                 micGain: { gain: { setTargetAtTime: () => {} } },
-                gateThresholdPct: prefs.noiseGateThreshold,
+                analyser: null,
+                dataArray: null,
                 timerId: null,
             };
         }
@@ -308,13 +308,6 @@ window.VoicesVoice = (function () {
             await ctx.resume().catch(() => {});
         }
         const src = ctx.createMediaStreamSource(rawStream);
-
-        // 110 Hz high-pass filter cuts low-frequency fan/desk hum
-        const highpass = ctx.createBiquadFilter();
-        highpass.type = "highpass";
-        highpass.frequency.value = 110;
-        highpass.Q.value = 0.707;
-
         const micGain = ctx.createGain();
         micGain.gain.value = prefs.micVolume / 100;
 
@@ -322,72 +315,21 @@ window.VoicesVoice = (function () {
         analyser.fftSize = 256;
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
 
-        const gateGain = ctx.createGain();
-        gateGain.gain.value = 1.0;
-
-        const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -18;
-        compressor.knee.value = 12;
-        compressor.ratio.value = 3;
-        compressor.attack.value = 0.003;
-        compressor.release.value = 0.15;
-
         const dest = ctx.createMediaStreamDestination();
-
-        src.connect(highpass);
-        highpass.connect(micGain);
+        src.connect(micGain);
         micGain.connect(analyser);
-        micGain.connect(gateGain);
-        gateGain.connect(compressor);
-        compressor.connect(dest);
+        micGain.connect(dest);
 
-        const proc = {
+        return {
             rawStream,
             destStream: dest.stream,
             track: dest.stream.getAudioTracks()[0],
             ctx,
             micGain,
-            gateGain,
             analyser,
             dataArray,
-            gateThresholdPct: prefs.noiseGateThreshold,
-            lastOpenAt: performance.now(),
-            isOpen: true,
             timerId: null,
         };
-
-        // 50 Hz noise gate loop (runs reliably even when window is unfocused)
-        proc.timerId = setInterval(() => {
-            if (proc.gateThresholdPct <= 0) {
-                if (!proc.isOpen) {
-                    proc.isOpen = true;
-                    proc.gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.008);
-                }
-                return;
-            }
-            analyser.getByteTimeDomainData(dataArray);
-            let sum = 0;
-            for (let i = 0; i < dataArray.length; i++) {
-                const v = (dataArray[i] - 128) / 128;
-                sum += v * v;
-            }
-            const rms = Math.sqrt(sum / dataArray.length);
-            const levelPct = Math.min(100, rms * 280);
-            const now = performance.now();
-
-            if (levelPct >= proc.gateThresholdPct) {
-                proc.lastOpenAt = now;
-                if (!proc.isOpen) {
-                    proc.isOpen = true;
-                    proc.gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.008);
-                }
-            } else if (proc.isOpen && (now - proc.lastOpenAt) > 220) {
-                proc.isOpen = false;
-                proc.gateGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.04);
-            }
-        }, 20);
-
-        return proc;
     }
 
     async function listAudioInputs() {
@@ -496,20 +438,51 @@ window.VoicesVoice = (function () {
             throw new Error("Mikrofon testi desteklenmiyor");
         }
         const prefs = loadAudioPrefs();
-        const proc = await createProcessedMic(prefs);
+        // Disable AEC during local loopback test so WebRTC doesn't cancel your own voice or buzz
+        const rawStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+                deviceId: prefs.inputDeviceId ? { exact: prefs.inputDeviceId } : undefined,
+                echoCancellation: false,
+                noiseSuppression: prefs.noiseSuppression,
+                autoGainControl: false,
+                channelCount: 1,
+                sampleRate: 48000,
+            },
+        });
 
+        const AC = window.AudioContext || window.webkitAudioContext;
+        let ctx = null;
+        let micGain = null;
         let outGain = null;
-        let outStream = proc.destStream;
-        if (proc.ctx) {
-            const outDest = proc.ctx.createMediaStreamDestination();
-            outGain = proc.ctx.createGain();
+        let analyser = null;
+        let dataArray = null;
+        let outStream = rawStream;
+
+        if (AC) {
+            ctx = new AC({ latencyHint: "interactive" });
+            if (ctx.state === "suspended") {
+                await ctx.resume().catch(() => {});
+            }
+            const src = ctx.createMediaStreamSource(rawStream);
+            micGain = ctx.createGain();
+            micGain.gain.value = prefs.micVolume / 100;
+
+            analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+            outGain = ctx.createGain();
             outGain.gain.value = isDeafened ? 0 : (prefs.masterVolume / 100);
-            const loopSrc = proc.ctx.createMediaStreamSource(proc.destStream);
-            loopSrc.connect(outGain);
+
+            const outDest = ctx.createMediaStreamDestination();
+            src.connect(micGain);
+            micGain.connect(analyser);
+            micGain.connect(outGain);
             outGain.connect(outDest);
             outStream = outDest.stream;
         }
 
+        const proc = { rawStream, destStream: outStream, ctx, timerId: null };
         const audioEl = document.createElement("audio");
         audioEl.autoplay = true;
         audioEl.playsInline = true;
@@ -523,10 +496,9 @@ window.VoicesVoice = (function () {
 
         const state = {
             proc,
-            ctx: proc.ctx,
-            micGain: proc.micGain,
+            ctx,
+            micGain,
             outGain,
-            gateThresholdPct: proc.gateThresholdPct,
             audioEl,
             rafId: 0,
         };
@@ -534,15 +506,15 @@ window.VoicesVoice = (function () {
 
         const tick = () => {
             if (micTestState !== state) return;
-            if (proc.analyser && proc.dataArray && typeof onLevel === "function") {
-                proc.analyser.getByteTimeDomainData(proc.dataArray);
+            if (analyser && dataArray && typeof onLevel === "function") {
+                analyser.getByteTimeDomainData(dataArray);
                 let sum = 0;
-                for (let i = 0; i < proc.dataArray.length; i++) {
-                    const v = (proc.dataArray[i] - 128) / 128;
+                for (let i = 0; i < dataArray.length; i++) {
+                    const v = (dataArray[i] - 128) / 128;
                     sum += v * v;
                 }
-                const rms = Math.sqrt(sum / proc.dataArray.length);
-                const pct = Math.min(100, Math.round(rms * 280));
+                const rms = Math.sqrt(sum / dataArray.length);
+                const pct = Math.min(100, Math.round(rms * 350));
                 onLevel(pct);
             }
             state.rafId = requestAnimationFrame(tick);
@@ -734,12 +706,6 @@ window.VoicesVoice = (function () {
 
         room.on(LivekitClient.RoomEvent.TrackSubscribed, (track, _publication, participant) => {
             if (track.kind === LivekitClient.Track.Kind.Audio) {
-                try {
-                    if (track.receiver) {
-                        if ("playoutDelayHint" in track.receiver) track.receiver.playoutDelayHint = 0;
-                        if ("jitterBufferTarget" in track.receiver) track.receiver.jitterBufferTarget = 0;
-                    }
-                } catch (_) {}
                 const uid = participant && participant.identity ? String(participant.identity) : "";
                 const vol = getUserVolume(uid);
                 const effective = Math.max(0, Math.min(4.0, vol * (loadAudioPrefs().masterVolume / 100)));
@@ -825,6 +791,11 @@ window.VoicesVoice = (function () {
     async function publishProcessedMic(prefs) {
         if (!room || !room.localParticipant) return;
         const LivekitClient = window.LivekitClient;
+        if (prefs.micVolume === 100) {
+            stopMicProcessor();
+            await room.localParticipant.setMicrophoneEnabled(true);
+            return;
+        }
         const pubs = room.localParticipant.audioTrackPublications;
         if (pubs && typeof pubs.forEach === "function") {
             const toRemove = [];
