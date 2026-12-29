@@ -254,6 +254,48 @@ async fn handle_client_event(state: &AppState, user_id: Uuid, username: &str, ev
                 }
             }
         }
+        WsEvent::VoiceSpeakingUpdate {
+            channel_id,
+            is_speaking,
+        } => {
+            if let Ok(Some((is_muted, is_deafened))) = sqlx::query_as::<_, (bool, bool)>(
+                r#"
+                UPDATE voice_sessions
+                SET is_speaking = $1
+                WHERE channel_id = $2 AND user_id = $3 AND left_at IS NULL
+                RETURNING is_muted, is_deafened
+                "#,
+            )
+            .bind(is_speaking)
+            .bind(channel_id)
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await
+            {
+                if let Ok(members) = sqlx::query_scalar::<_, Uuid>(
+                    r#"
+                    SELECT gm.user_id FROM group_members gm
+                    JOIN channels c ON c.group_id = gm.group_id
+                    WHERE c.id = $1
+                    "#,
+                )
+                .bind(channel_id)
+                .fetch_all(&state.db)
+                .await
+                {
+                    state.ws_hub.send_to_users(
+                        &members,
+                        &WsEvent::VoiceSpeaking {
+                            channel_id,
+                            user_id,
+                            is_muted,
+                            is_deafened,
+                            is_speaking,
+                        },
+                    );
+                }
+            }
+        }
         _ => {}
     }
 }

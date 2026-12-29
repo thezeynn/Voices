@@ -437,16 +437,9 @@ pub fn join_voice_channel(
                             }
                         });
                     }
-                    spawn_local(async move {
-                        let _ = api::update_voice_state(
-                            channel_id,
-                            UpdateVoiceStateRequest {
-                                is_muted: None,
-                                is_deafened: None,
-                                is_speaking: Some(speaking),
-                            },
-                        )
-                        .await;
+                    crate::ws::send_ws_event(voices_shared::WsEvent::VoiceSpeakingUpdate {
+                        channel_id,
+                        is_speaking: speaking,
                     });
                 });
                 let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();

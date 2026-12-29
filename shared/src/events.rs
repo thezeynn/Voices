@@ -23,6 +23,11 @@ pub enum WsEvent {
         conversation_id: Option<Uuid>,
         channel_id: Option<Uuid>,
     },
+    #[serde(rename = "voice.speaking_update")]
+    VoiceSpeakingUpdate {
+        channel_id: Uuid,
+        is_speaking: bool,
+    },
 
     // Server -> Client: Messaging
     #[serde(rename = "message.created")]

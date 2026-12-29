@@ -279,9 +279,32 @@ pub fn ChatView(
             <div class="message-list">
                 {move || {
                     let me_id = store.current_user.get().map(|u| u.id);
+                    let visible_limit = RwSignal::new(150_usize);
                     view! {
+                        {move || {
+                            let total = store.messages.get().len();
+                            let lim = visible_limit.get();
+                            (total > lim).then(|| view! {
+                                <div style="display:flex; justify-content:center; padding:8px 0;">
+                                    <button
+                                        class="btn btn-surface btn-sm"
+                                        on:click=move |_| visible_limit.update(|v| *v += 100)
+                                    >
+                                        {format!("Daha eski mesajları göster ({} gizli)", total - lim)}
+                                    </button>
+                                </div>
+                            })
+                        }}
                         <For
-                            each=move || store.messages.get()
+                            each=move || {
+                                let msgs = store.messages.get();
+                                let lim = visible_limit.get();
+                                if msgs.len() > lim {
+                                    msgs[msgs.len() - lim..].to_vec()
+                                } else {
+                                    msgs
+                                }
+                            }
                             key=|m| {
                                 let rx: Vec<(String, i64, bool)> = m
                                     .reactions
@@ -394,6 +417,7 @@ pub fn ChatView(
                                                         <div class="attachment-image-wrap">
                                                             <img
                                                                 class="attachment-preview"
+                                                                loading="lazy"
                                                                 src=url.clone()
                                                                 alt=att.file_name.clone()
                                                                 title="Büyütmek için tıklayın"
