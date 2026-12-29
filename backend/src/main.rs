@@ -24,6 +24,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::fs::create_dir_all(&config.local_storage_path).await?;
 
     let pool = database::connect_and_migrate(&config.database_url).await?;
+    // Close any orphaned voice sessions left over from a previous server run
+    let _ = sqlx::query("UPDATE voice_sessions SET left_at = NOW() WHERE left_at IS NULL")
+        .execute(&pool)
+        .await;
     let ws_hub = Arc::new(WsHub::new());
 
     let state = AppState::new(config.clone(), pool, ws_hub);

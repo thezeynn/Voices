@@ -784,8 +784,80 @@ window.VoicesVoice = (function () {
             await room.localParticipant.setMicrophoneEnabled(true);
         }
         applyInstantMicMute(isMuted);
+        startLocalSpeakingMeter(onSpeakingChange);
         if (window.VoicesAudioFX) window.VoicesAudioFX.playJoin();
         return true;
+    }
+
+    let speakingMeter = null;
+
+    function stopLocalSpeakingMeter() {
+        if (!speakingMeter) return;
+        try {
+            if (speakingMeter.timerId) clearInterval(speakingMeter.timerId);
+            if (speakingMeter.ctx) speakingMeter.ctx.close().catch(() => {});
+        } catch (_) {}
+        speakingMeter = null;
+    }
+
+    function startLocalSpeakingMeter(onSpeakingChange) {
+        stopLocalSpeakingMeter();
+        if (typeof onSpeakingChange !== "function" || !room || !room.localParticipant) return;
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+
+        let localTrack = null;
+        const pubs = room.localParticipant.audioTrackPublications;
+        if (pubs && typeof pubs.forEach === "function") {
+            pubs.forEach((pub) => {
+                if (!localTrack && pub && pub.track && pub.track.mediaStreamTrack) {
+                    localTrack = pub.track.mediaStreamTrack;
+                }
+            });
+        }
+        if (!localTrack) return;
+
+        try {
+            const ctx = new AC({ latencyHint: "interactive" });
+            const src = ctx.createMediaStreamSource(new MediaStream([localTrack]));
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            src.connect(analyser);
+            const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+            let lastSpeaking = false;
+            let lastLoudAt = 0;
+
+            const timerId = setInterval(() => {
+                if (!room || isMuted) {
+                    if (lastSpeaking) {
+                        lastSpeaking = false;
+                        onSpeakingChange(false);
+                    }
+                    return;
+                }
+                analyser.getByteTimeDomainData(dataArray);
+                let sum = 0;
+                for (let i = 0; i < dataArray.length; i++) {
+                    const v = (dataArray[i] - 128) / 128;
+                    sum += v * v;
+                }
+                const rms = Math.sqrt(sum / dataArray.length);
+                const now = performance.now();
+                if (rms >= 0.015) {
+                    lastLoudAt = now;
+                    if (!lastSpeaking) {
+                        lastSpeaking = true;
+                        onSpeakingChange(true);
+                    }
+                } else if (lastSpeaking && (now - lastLoudAt) > 250) {
+                    lastSpeaking = false;
+                    onSpeakingChange(false);
+                }
+            }, 60);
+
+            speakingMeter = { ctx, timerId };
+        } catch (_) {}
     }
 
     async function publishProcessedMic(prefs) {
@@ -839,6 +911,7 @@ window.VoicesVoice = (function () {
 
     async function leave() {
         const hadRoom = !!room;
+        stopLocalSpeakingMeter();
         stopMicProcessor();
         if (room) {
             await room.disconnect();
