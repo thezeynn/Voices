@@ -156,7 +156,7 @@ window.VoicesVoice = (function () {
                 audioQuality: parsed.audioQuality === "speech" ? "speech" : "high",
                 micVolume: Number.isFinite(micVol) ? Math.max(0, Math.min(200, micVol)) : 100,
                 masterVolume: Number.isFinite(masterVol) ? Math.max(0, Math.min(200, masterVol)) : 100,
-                noiseGateThreshold: Number.isFinite(gate) ? Math.max(0, Math.min(100, gate)) : 8,
+                noiseGateThreshold: Number.isFinite(gate) ? Math.max(0, Math.min(100, gate)) : 15,
             };
         } catch (_) {
             return {
@@ -168,7 +168,7 @@ window.VoicesVoice = (function () {
                 audioQuality: "high",
                 micVolume: 100,
                 masterVolume: 100,
-                noiseGateThreshold: 8,
+                noiseGateThreshold: 15,
             };
         }
     }
@@ -283,7 +283,7 @@ window.VoicesVoice = (function () {
                 deviceId: prefs.inputDeviceId ? { exact: prefs.inputDeviceId } : undefined,
                 echoCancellation: true,
                 noiseSuppression: prefs.noiseSuppression,
-                autoGainControl: true,
+                autoGainControl: false,
                 channelCount: 1,
                 sampleRate: 48000,
             },
@@ -300,6 +300,8 @@ window.VoicesVoice = (function () {
                 analyser: null,
                 dataArray: null,
                 timerId: null,
+                gateThresholdPct: prefs.noiseGateThreshold,
+                gateOpen: true,
             };
         }
 
@@ -308,28 +310,144 @@ window.VoicesVoice = (function () {
             await ctx.resume().catch(() => {});
         }
         const src = ctx.createMediaStreamSource(rawStream);
+
+        // 1. High-pass filter (~95 Hz) removes desk rumble, fan hum, and breath pops
+        const highpass = ctx.createBiquadFilter();
+        highpass.type = "highpass";
+        highpass.frequency.value = 95;
+        highpass.Q.value = 0.707;
+
+        // 2. Vocal presence boost (~2.6 kHz) for speech clarity
+        const presence = ctx.createBiquadFilter();
+        presence.type = "peaking";
+        presence.frequency.value = 2600;
+        presence.Q.value = 1.0;
+        presence.gain.value = 2.5;
+
+        // 3. Low-pass (~6.5 kHz) attenuates sharp mechanical keyboard clacks & mouse clicks
+        const lowpass = ctx.createBiquadFilter();
+        lowpass.type = "lowpass";
+        lowpass.frequency.value = 6500;
+        lowpass.Q.value = 0.707;
+
         const micGain = ctx.createGain();
         micGain.gain.value = prefs.micVolume / 100;
 
+        // Speech-band analyser (512 FFT -> ~93 Hz per bin at 48 kHz)
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.35;
+        const freqData = new Uint8Array(analyser.frequencyBinCount);
+        const timeData = new Uint8Array(analyser.frequencyBinCount);
+
+        const gateGain = ctx.createGain();
+        gateGain.gain.value = prefs.noiseGateThreshold <= 0 ? 1.0 : 0.0;
+
+        // Broadcast-style soft dynamics compressor after the gate
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -18;
+        compressor.knee.value = 10;
+        compressor.ratio.value = 2.5;
+        compressor.attack.value = 0.005;
+        compressor.release.value = 0.14;
+
+        const makeupGain = ctx.createGain();
+        makeupGain.gain.value = 1.0;
 
         const dest = ctx.createMediaStreamDestination();
-        src.connect(micGain);
+        src.connect(highpass);
+        highpass.connect(presence);
+        presence.connect(lowpass);
+        lowpass.connect(micGain);
         micGain.connect(analyser);
-        micGain.connect(dest);
+        micGain.connect(gateGain);
+        gateGain.connect(compressor);
+        compressor.connect(makeupGain);
+        makeupGain.connect(dest);
 
-        return {
+        const proc = {
             rawStream,
             destStream: dest.stream,
             track: dest.stream.getAudioTracks()[0],
             ctx,
             micGain,
+            gateGain,
             analyser,
-            dataArray,
+            dataArray: timeData,
             timerId: null,
+            gateThresholdPct: prefs.noiseGateThreshold,
+            gateOpen: prefs.noiseGateThreshold <= 0,
         };
+
+        // Voice core bins (~140 Hz to ~1800 Hz) vs click/clack bins (~3200 Hz to ~9500 Hz)
+        const binHz = (ctx.sampleRate || 48000) / analyser.fftSize;
+        const voiceMinBin = Math.max(1, Math.floor(140 / binHz));
+        const voiceMaxBin = Math.min(freqData.length - 1, Math.ceil(1800 / binHz));
+        const clickMinBin = Math.min(freqData.length - 1, Math.floor(3200 / binHz));
+        const clickMaxBin = Math.min(freqData.length - 1, Math.ceil(9500 / binHz));
+        let consecutiveSpeechTicks = 0;
+        let lastSpeechAt = 0;
+
+        proc.timerId = setInterval(() => {
+            if (!proc.ctx || proc.ctx.state === "closed") return;
+            const thresholdPct = Number(proc.gateThresholdPct) || 0;
+            if (thresholdPct <= 0) {
+                if (!proc.gateOpen) {
+                    proc.gateOpen = true;
+                    gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.01);
+                }
+                return;
+            }
+
+            analyser.getByteFrequencyData(freqData);
+            let voiceSum = 0;
+            let voicePeak = 0;
+            for (let i = voiceMinBin; i <= voiceMaxBin; i++) {
+                const v = freqData[i];
+                voiceSum += v;
+                if (v > voicePeak) voicePeak = v;
+            }
+            const voiceAvg = voiceSum / Math.max(1, voiceMaxBin - voiceMinBin + 1);
+
+            let clickSum = 0;
+            for (let i = clickMinBin; i <= clickMaxBin; i++) {
+                clickSum += freqData[i];
+            }
+            const clickAvg = clickSum / Math.max(1, clickMaxBin - clickMinBin + 1);
+
+            // Human voice has strong fundamental/formant energy in 140-1800 Hz;
+            // keyboard/mouse clicks have high 3.2-9.5 kHz transient energy relative to voice core.
+            const isClickTransient = clickAvg > voiceAvg * 0.85 && voicePeak < 170;
+            const speechScore = (voiceAvg * 0.7 + voicePeak * 0.3) * (100 / 255);
+
+            const openThreshold = Math.max(9, thresholdPct * 1.35);
+            const closeThreshold = openThreshold * 0.65;
+            const now = performance.now();
+
+            if (!isClickTransient && speechScore >= openThreshold) {
+                consecutiveSpeechTicks++;
+                // Require ~45ms sustained speech (3 ticks) to open from silence; rejects short key/mouse clicks
+                if (proc.gateOpen || consecutiveSpeechTicks >= 3) {
+                    lastSpeechAt = now;
+                    if (!proc.gateOpen) {
+                        proc.gateOpen = true;
+                        gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.008);
+                    }
+                }
+            } else {
+                consecutiveSpeechTicks = 0;
+                if (proc.gateOpen) {
+                    if (!isClickTransient && speechScore >= closeThreshold) {
+                        lastSpeechAt = now;
+                    } else if (now - lastSpeechAt > 180) {
+                        proc.gateOpen = false;
+                        gateGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.035);
+                    }
+                }
+            }
+        }, 15);
+
+        return proc;
     }
 
     async function listAudioInputs() {
@@ -696,7 +814,7 @@ window.VoicesVoice = (function () {
                 deviceId: prefs.inputDeviceId ? { exact: prefs.inputDeviceId } : undefined,
                 echoCancellation: true,
                 noiseSuppression: prefs.noiseSuppression,
-                autoGainControl: true,
+                autoGainControl: false,
                 channelCount: 1,
                 sampleRate: 48000,
                 latency: 0,
@@ -704,8 +822,8 @@ window.VoicesVoice = (function () {
             publishDefaults: {
                 audioPreset: isHighQuality
                     ? { maxBitrate: 64000 }
-                    : (LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 32000 }),
-                dtx: false,
+                    : (LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 40000 }),
+                dtx: true,
                 red: true,
             },
             rtcConfig: iceServers.length > 0 ? { iceServers } : undefined,
@@ -853,7 +971,7 @@ window.VoicesVoice = (function () {
             let lastLoudAt = 0;
 
             const timerId = setInterval(() => {
-                if (!room || isMuted) {
+                if (!room || isMuted || (micProcessor && !micProcessor.gateOpen)) {
                     if (lastSpeaking) {
                         lastSpeaking = false;
                         onSpeakingChange(false);
@@ -887,11 +1005,6 @@ window.VoicesVoice = (function () {
     async function publishProcessedMic(prefs) {
         if (!room || !room.localParticipant) return;
         const LivekitClient = window.LivekitClient;
-        if (prefs.micVolume === 100) {
-            stopMicProcessor();
-            await room.localParticipant.setMicrophoneEnabled(true);
-            return;
-        }
         const pubs = room.localParticipant.audioTrackPublications;
         if (pubs && typeof pubs.forEach === "function") {
             const toRemove = [];
@@ -910,11 +1023,11 @@ window.VoicesVoice = (function () {
         await room.localParticipant.publishTrack(micProcessor.track, {
             name: "microphone",
             source: LivekitClient && LivekitClient.Track ? LivekitClient.Track.Source.Microphone : undefined,
-            dtx: false,
+            dtx: true,
             red: true,
             audioPreset: isHighQuality
                 ? { maxBitrate: 64000 }
-                : (LivekitClient && LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 32000 }),
+                : (LivekitClient && LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 40000 }),
         });
     }
 

@@ -3,9 +3,14 @@ use sqlx::PgPool;
 use std::time::Duration;
 
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, sqlx::Error> {
+    let max_conns = std::env::var("DB_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(8);
+
     let pool = PgPoolOptions::new()
-        .max_connections(20)
-        .min_connections(2)
+        .max_connections(max_conns)
+        .min_connections(1)
         .acquire_timeout(Duration::from_secs(10))
         .connect(database_url)
         .await?;
