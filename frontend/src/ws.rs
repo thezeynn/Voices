@@ -241,6 +241,27 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                         }
                     });
                 }
+                if Some(msg.sender.id) != me_id && !matches_active {
+                    store.show_toast(false, format!("{} sana mesaj gönderdi", msg.sender.display_name));
+                }
+            }
+            if let Some(chid) = msg.channel_id {
+                if Some(msg.sender.id) != me_id && !matches_active {
+                    store.active_group.update(|ag| {
+                        if let Some(detail) = ag {
+                            if let Some(ch) = detail.channels.iter_mut().find(|c| c.id == chid) {
+                                ch.unread_count += 1;
+                            }
+                        }
+                    });
+                    store.group_cache.update(|cache| {
+                        for detail in cache.values_mut() {
+                            if let Some(ch) = detail.channels.iter_mut().find(|c| c.id == chid) {
+                                ch.unread_count += 1;
+                            }
+                        }
+                    });
+                }
             }
             store.typing_indicator.set(None);
         }
@@ -344,11 +365,13 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             }
         }
         WsEvent::FriendRequested(req) => {
+            let sender_name = req.sender.display_name.clone();
             store.friends.update(|f| {
                 if !f.incoming_requests.iter().any(|r| r.id == req.id) {
                     f.incoming_requests.insert(0, req);
                 }
             });
+            store.show_toast(false, format!("{} sana arkadaşlık isteği gönderdi", sender_name));
         }
         WsEvent::FriendAccepted { request_id, friend } => {
             store.friends.update(|f| {
@@ -375,11 +398,13 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             });
         }
         WsEvent::GroupInvited(inv) => {
+            let msg = format!("{} seni '{}' grubuna davet etti", inv.inviter.display_name, inv.group_name);
             store.group_invitations.update(|list| {
                 if !list.iter().any(|x| x.id == inv.id) {
                     list.insert(0, inv);
                 }
             });
+            store.show_toast(false, msg);
         }
         WsEvent::GroupMemberAdded { group_id, user } => {
             let me_id = store.current_user.get_untracked().map(|u| u.id);
@@ -499,7 +524,9 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             });
         }
         WsEvent::NotificationCreated(n) => {
-            store.notifications.update(|list| list.insert(0, n));
+            if n.kind != "direct_message" {
+                store.notifications.update(|list| list.insert(0, n));
+            }
         }
         WsEvent::VoiceUserJoined {
             channel_id,

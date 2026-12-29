@@ -492,7 +492,12 @@ pub fn NotificationsView(store: AppStore) -> impl IntoView {
                 })
             }}
             {move || {
-                let list = store.notifications.get();
+                let list: Vec<_> = store
+                    .notifications
+                    .get()
+                    .into_iter()
+                    .filter(|n| n.kind != "direct_message")
+                    .collect();
                 if list.is_empty() && store.group_invitations.get().is_empty() {
                     view! { <p style="color:var(--text-secondary);">"Henüz bildirim yok."</p> }.into_any()
                 } else {

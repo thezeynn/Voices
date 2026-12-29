@@ -7,7 +7,6 @@ use crate::conversations::repositories;
 use crate::error::{AppError, AppResult};
 use crate::friends::repositories as friend_repo;
 use crate::messages::repositories as msg_repo;
-use crate::notifications::services as notif_service;
 use crate::users::repositories as user_repo;
 use crate::AppState;
 
@@ -100,21 +99,6 @@ pub async fn send_message(
     let dto = msg_repo::get_message_dto(&state.db, msg_id, user_id).await?;
     let event = WsEvent::MessageCreated(dto.clone());
     state.ws_hub.send_to_users(&[user_id, peer_id], &event);
-
-    let peer_muted = repositories::is_conversation_muted(&state.db, conversation_id, peer_id).await?;
-    let peer_settings = user_repo::get_user_settings(&state.db, peer_id).await?;
-    if !peer_muted && peer_settings.notify_direct_messages {
-        let preview: String = dto.content.chars().take(80).collect();
-        let _ = notif_service::create_and_push(
-            state,
-            peer_id,
-            "direct_message",
-            &format!("{} sana mesaj gönderdi", dto.sender.display_name),
-            if preview.is_empty() { "Bir ek gönderdi" } else { &preview },
-            Some(conversation_id),
-        )
-        .await;
-    }
 
     Ok(dto)
 }

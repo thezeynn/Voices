@@ -4,7 +4,30 @@ use uuid::Uuid;
 use voices_shared::{FriendState, GroupRole, PresenceStatus, SendFriendRequestDto, UserSearchResult, UserSummary};
 
 use crate::api;
+use crate::screens::groups_screens::join_dm_call;
 use crate::state::{AppStore, MainScreen};
+
+fn render_user_avatar(user: &voices_shared::UserSummary) -> impl IntoView {
+    let initial = user
+        .display_name
+        .chars()
+        .next()
+        .unwrap_or('U')
+        .to_uppercase()
+        .to_string();
+    let avatar = user.avatar_url.as_deref().map(api::resolve_media_url);
+    let img_err = RwSignal::new(false);
+    view! {
+        <div class="avatar sm">
+            {move || match avatar.clone() {
+                Some(src) if !img_err.get() => view! {
+                    <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                }.into_any(),
+                _ => view! { <span>{initial.clone()}</span> }.into_any(),
+            }}
+        </div>
+    }
+}
 
 #[component]
 pub fn FriendsView(store: AppStore) -> impl IntoView {
@@ -100,14 +123,19 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                 let u_click = u.clone();
                                 let u_btn = u.clone();
                                 let has_groups = store.groups.get().iter().any(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin));
+                                let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
                                     <div class="list-row">
-                                        <div style="cursor:pointer;" on:click=move |_| {
+                                        <div style="display:flex; align-items:center; gap:10px; cursor:pointer;" on:click=move |_| {
                                             invite_status.set(None);
                                             invite_target.set(Some(u_click.clone()));
                                         }>
-                                            <strong>{u.display_name}</strong>
-                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
+                                            {render_user_avatar(&u)}
+                                            <span class=status_class></span>
+                                            <div>
+                                                <strong>{u.display_name}</strong>
+                                                <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
+                                            </div>
                                         </div>
                                         <div style="display:flex; gap:6px;">
                                             <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
@@ -134,9 +162,12 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                 let rid = req.id;
                                 view! {
                                     <div class="list-row">
-                                        <div>
-                                            <strong>{req.sender.display_name}</strong>
-                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", req.sender.username)}</span>
+                                        <div style="display:flex; align-items:center; gap:10px;">
+                                            {render_user_avatar(&req.sender)}
+                                            <div>
+                                                <strong>{req.sender.display_name}</strong>
+                                                <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", req.sender.username)}</span>
+                                            </div>
                                         </div>
                                         <div style="display:flex; gap:6px;">
                                             <button class="btn btn-success btn-sm" on:click=move |_| {
@@ -165,9 +196,12 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                 let rid = req.id;
                                 view! {
                                     <div class="list-row">
-                                        <div>
-                                            <strong>{req.receiver.display_name}</strong>
-                                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", req.receiver.username)}</span>
+                                        <div style="display:flex; align-items:center; gap:10px;">
+                                            {render_user_avatar(&req.receiver)}
+                                            <div>
+                                                <strong>{req.receiver.display_name}</strong>
+                                                <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", req.receiver.username)}</span>
+                                            </div>
                                         </div>
                                         <button class="btn btn-surface btn-sm" on:click=move |_| {
                                             spawn_local(async move {
@@ -196,6 +230,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                             invite_status.set(None);
                                             invite_target.set(Some(u_click.clone()));
                                         }>
+                                            {render_user_avatar(&u)}
                                             <span class=status_class></span>
                                             <div>
                                                 <strong>{u.display_name}</strong>
@@ -236,20 +271,33 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
 
             {move || invite_target.get().map(|u| {
                 let uid = u.id;
+                let g_cache = store.group_cache.get();
+                let active_g = store.active_group.get();
                 let invitable_groups: Vec<_> = store.groups.get().into_iter()
                     .filter(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin))
+                    .filter(|g| {
+                        let in_cache = g_cache.get(&g.id).map(|d| d.members.iter().any(|m| m.user.id == uid)).unwrap_or(false);
+                        let in_active = active_g.as_ref().filter(|d| d.group.id == g.id).map(|d| d.members.iter().any(|m| m.user.id == uid)).unwrap_or(false);
+                        !in_cache && !in_active
+                    })
                     .collect();
                 view! {
                     <div class="modal-backdrop" on:click=move |_| invite_target.set(None)>
                         <div class="modal-card" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
-                            <h3 style="margin:0;">{format!("{} (@{})", u.display_name, u.username)}</h3>
+                            <div style="display:flex; align-items:center; gap:10px;">
+                                {render_user_avatar(&u)}
+                                <div>
+                                    <h3 style="margin:0;">{u.display_name.clone()}</h3>
+                                    <span style="font-size:12.5px; color:var(--text-secondary);">{format!("@{}", u.username)}</span>
+                                </div>
+                            </div>
                             {move || invite_status.get().map(|m| view! {
                                 <div class="success-banner" style="margin:0;">{m}</div>
                             })}
                             <div style="display:flex; flex-direction:column; gap:6px;">
                                 <span style="font-size:12.5px; color:var(--text-secondary); font-weight:600;">"Gruba Davet Et"</span>
                                 {if invitable_groups.is_empty() {
-                                    view! { <p style="font-size:12.5px; color:var(--text-muted); margin:0;">"Davet edebileceğin bir grubun yok. Önce bir grup oluştur."</p> }.into_any()
+                                    view! { <p style="font-size:12.5px; color:var(--text-muted); margin:0;">"Davet edebileceğin uygun bir grup yok."</p> }.into_any()
                                 } else {
                                     invitable_groups.into_iter().map(|g| {
                                         let gid = g.id;
@@ -271,7 +319,22 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                     }).collect_view().into_any()
                                 }}
                             </div>
-                            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                            <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                                <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                    invite_target.set(None);
+                                    spawn_local(async move {
+                                        if let Ok(conv) = api::open_dm(uid).await {
+                                            let cid = conv.id;
+                                            store.conversations.update(|list| {
+                                                if !list.iter().any(|c| c.id == cid) {
+                                                    list.insert(0, conv);
+                                                }
+                                            });
+                                            store.main_screen.set(MainScreen::DirectMessage(cid));
+                                            join_dm_call(store, cid);
+                                        }
+                                    });
+                                }>"Sesli Ara"</button>
                                 <button class="btn btn-primary btn-sm" on:click=move |_| {
                                     invite_target.set(None);
                                     open_dm(uid);
@@ -328,10 +391,13 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
                 let state = item.friend_state;
                 view! {
                     <div class="list-row">
-                        <div>
-                            <strong>{item.user.display_name}</strong>
-                            <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", item.user.username)}</span>
-                            <div style="font-size:12px; color:var(--text-secondary);">{item.user.bio}</div>
+                        <div style="display:flex; align-items:center; gap:10px;">
+                            {render_user_avatar(&item.user)}
+                            <div>
+                                <strong>{item.user.display_name}</strong>
+                                <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", item.user.username)}</span>
+                                <div style="font-size:12px; color:var(--text-secondary);">{item.user.bio}</div>
+                            </div>
                         </div>
                         <div>
                             {match state {
@@ -353,7 +419,11 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
                                         });
                                     }>"Arkadaş Ekle"</button>
                                 }.into_any(),
-                                FriendState::Friends => view! { <span class="badge">"Arkadaş"</span> }.into_any(),
+                                FriendState::Friends => view! {
+                                    <span style="background:rgba(34,255,102,0.12); color:var(--accent); border:1px solid rgba(34,255,102,0.28); padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600;">
+                                        "Arkadaş"
+                                    </span>
+                                }.into_any(),
                                 FriendState::PendingOutgoing => view! { <span style="color:var(--text-secondary); font-size:12px;">"İstek Gönderildi"</span> }.into_any(),
                                 FriendState::PendingIncoming => view! { <span style="color:var(--accent); font-size:12px;">"Onay Bekliyor"</span> }.into_any(),
                                 FriendState::Blocked => view! { <span style="color:var(--danger); font-size:12px;">"Engellendi"</span> }.into_any(),

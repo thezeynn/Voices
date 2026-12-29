@@ -322,6 +322,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
     };
 
     let open_group = move |group_id: Uuid| {
+        if store
+            .active_group
+            .get_untracked()
+            .map(|d| d.group.id == group_id)
+            .unwrap_or(false)
+        {
+            store.active_group.set(None);
+            return;
+        }
         if let Some(existing) = store.group_cache.get_untracked().get(&group_id).cloned().or_else(|| {
             store.active_group.get_untracked().filter(|d| d.group.id == group_id)
         }) {
@@ -396,6 +405,20 @@ fn MainShell(store: AppStore) -> impl IntoView {
             });
             join_voice_channel(store, channel_id, None);
         } else {
+            store.active_group.update(|ag| {
+                if let Some(detail) = ag {
+                    if let Some(ch) = detail.channels.iter_mut().find(|c| c.id == channel_id) {
+                        ch.unread_count = 0;
+                    }
+                }
+            });
+            store.group_cache.update(|cache| {
+                if let Some(detail) = cache.get_mut(&group_id) {
+                    if let Some(ch) = detail.channels.iter_mut().find(|c| c.id == channel_id) {
+                        ch.unread_count = 0;
+                    }
+                }
+            });
             store.main_screen.set(MainScreen::TextChannel {
                 group_id,
                 channel_id,
@@ -502,7 +525,7 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                 "Bildirimler"
                             </span>
                             {move || {
-                                let unread = store.notifications.get().iter().filter(|n| !n.is_read).count()
+                                let unread = store.notifications.get().iter().filter(|n| !n.is_read && n.kind != "direct_message").count()
                                     + store.group_invitations.get().len();
                                 (unread > 0).then(|| view! { <span class="badge">{unread}</span> })
                             }}
@@ -521,10 +544,19 @@ fn MainShell(store: AppStore) -> impl IntoView {
                     {move || {
                         let active_detail = store.active_group.get();
                         let current_screen = store.main_screen.get();
+                        let g_cache = store.group_cache.get();
                         store.groups.get().into_iter().map(move |g| {
                             let gid = g.id;
                             let is_owner = g.my_role == GroupRole::Owner;
                             let is_selected = active_detail.as_ref().map(|d| d.group.id == gid).unwrap_or(false);
+                            let group_unread: i64 = if is_selected {
+                                0
+                            } else {
+                                g_cache
+                                    .get(&gid)
+                                    .map(|d| d.channels.iter().map(|c| c.unread_count).sum())
+                                    .unwrap_or(0)
+                            };
                             let channels = if is_selected {
                                 active_detail.as_ref().map(|d| d.channels.clone()).unwrap_or_default()
                             } else {
@@ -549,6 +581,7 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         <button style="flex:1; text-align:left; padding:3px 4px; font-weight:500;" on:click=move |_| open_group(gid)>
                                             {g.name}
                                         </button>
+                                        {(group_unread > 0).then(|| view! { <span class="badge">{group_unread}</span> })}
                                         {is_selected.then(|| view! {
                                             <button class="icon-btn ghost sm-icon" title="Grup Ayarları" on:click=move |_| store.main_screen.set(MainScreen::GroupManage(gid))>
                                                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -1250,8 +1283,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                 <div style="font-size:12.5px; color:var(--accent);">{m}</div>
                             })}
                             {(!is_me).then(|| {
+                                let g_cache = store.group_cache.get();
+                                let active_g = store.active_group.get();
                                 let invitable_groups: Vec<_> = store.groups.get().into_iter()
                                     .filter(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin))
+                                    .filter(|g| {
+                                        let in_cache = g_cache.get(&g.id).map(|d| d.members.iter().any(|m| m.user.id == uid)).unwrap_or(false);
+                                        let in_active = active_g.as_ref().filter(|d| d.group.id == g.id).map(|d| d.members.iter().any(|m| m.user.id == uid)).unwrap_or(false);
+                                        !in_cache && !in_active
+                                    })
                                     .collect();
                                 (!invitable_groups.is_empty()).then(|| view! {
                                     <div style="display:flex; flex-direction:column; gap:6px; border-top:1px solid var(--border); padding-top:8px;">
@@ -1292,6 +1332,26 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                     }
                                                 });
                                             }>"Arkadaş Ekle"</button>
+                                        })}
+                                        {is_friend.then(|| view! {
+                                            <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                                spawn_local(async move {
+                                                    match api::open_dm(uid).await {
+                                                        Ok(conv) => {
+                                                            let cid = conv.id;
+                                                            store.conversations.update(|list| {
+                                                                if !list.iter().any(|c| c.id == cid) {
+                                                                    list.insert(0, conv);
+                                                                }
+                                                            });
+                                                            selected_member.set(None);
+                                                            store.main_screen.set(MainScreen::DirectMessage(cid));
+                                                            join_dm_call(store, cid);
+                                                        }
+                                                        Err(e) => member_action_msg.set(Some(e)),
+                                                    }
+                                                });
+                                            }>"Sesli Ara"</button>
                                         })}
                                         <button class="btn btn-primary btn-sm" on:click=move |_| {
                                             spawn_local(async move {
