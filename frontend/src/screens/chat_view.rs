@@ -11,9 +11,29 @@ use crate::state::AppStore;
 use crate::voice_bridge;
 use crate::ws;
 
-fn format_local_hhmm(dt: chrono::DateTime<chrono::Utc>) -> String {
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(dt.timestamp_millis() as f64));
+pub fn format_local_hhmm(dt: chrono::DateTime<chrono::Utc>) -> String {
+    let adjusted_ms = dt.timestamp_millis() + api::clock_offset_ms();
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(adjusted_ms as f64));
     format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+}
+
+pub fn format_local_date(dt: chrono::DateTime<chrono::Utc>) -> String {
+    let adjusted_ms = dt.timestamp_millis() + api::clock_offset_ms();
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(adjusted_ms as f64));
+    let now = js_sys::Date::new_0();
+    let same_day = d.get_full_year() == now.get_full_year()
+        && d.get_month() == now.get_month()
+        && d.get_date() == now.get_date();
+    if same_day {
+        "Bugün".to_string()
+    } else {
+        format!(
+            "{:02}.{:02}.{}",
+            d.get_date(),
+            d.get_month() + 1,
+            d.get_full_year()
+        )
+    }
 }
 
 fn render_message_content(content: &str) -> impl IntoView {
@@ -102,7 +122,7 @@ pub fn ChatView(
 
     Effect::new(move |_| {
         let msgs = store.messages.get();
-        let _track = (msgs.len(), msgs.last().map(|m| m.id));
+        let _track = (conversation_id, channel_id, msgs.len(), msgs.last().map(|m| m.id));
         if let Some(el) = body_ref.get() {
             let elem: &web_sys::Element = el.as_ref();
             voice_bridge::scrollToBottom(elem);
@@ -300,13 +320,27 @@ pub fn ChatView(
                             each=move || {
                                 let msgs = store.messages.get();
                                 let lim = visible_limit.get();
-                                if msgs.len() > lim {
-                                    msgs[msgs.len() - lim..].to_vec()
+                                let slice = if msgs.len() > lim {
+                                    &msgs[msgs.len() - lim..]
                                 } else {
-                                    msgs
-                                }
+                                    &msgs[..]
+                                };
+                                let mut last_date: Option<String> = None;
+                                slice
+                                    .iter()
+                                    .map(|m| {
+                                        let date_str = format_local_date(m.created_at);
+                                        let header = if last_date.as_deref() != Some(date_str.as_str()) {
+                                            last_date = Some(date_str.clone());
+                                            Some(date_str)
+                                        } else {
+                                            None
+                                        };
+                                        (header, m.clone())
+                                    })
+                                    .collect::<Vec<_>>()
                             }
-                            key=|m| {
+                            key=|(date_header, m)| {
                                 let rx: Vec<(String, i64, bool)> = m
                                     .reactions
                                     .iter()
@@ -314,13 +348,14 @@ pub fn ChatView(
                                     .collect();
                                 (
                                     m.id,
+                                    date_header.clone(),
                                     m.edited_at.map(|t| t.timestamp_millis()),
                                     m.deleted_at.is_some(),
                                     m.sender.avatar_url.clone(),
                                     rx,
                                 )
                             }
-                            children=move |msg| {
+                            children=move |(date_header, msg)| {
                                 let all_msgs = store.messages.get_untracked();
                                 let msg_id = msg.id;
                                 let is_mine = Some(msg.sender.id) == me_id;
@@ -350,6 +385,13 @@ pub fn ChatView(
                                 });
 
                                 view! {
+                                    {date_header.map(|d| view! {
+                                        <div class="date-divider">
+                                            <span class="date-divider-line"></span>
+                                            <span class="date-divider-label">{d}</span>
+                                            <span class="date-divider-line"></span>
+                                        </div>
+                                    })}
                                     <div class="message-row">
                                         <div class="avatar">
                                             {move || {

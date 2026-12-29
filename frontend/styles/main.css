@@ -233,10 +233,12 @@ input[type="password"]::-ms-clear {
     position: absolute;
     left: 50%;
     transform: translateX(-50%);
+    transform-origin: center center;
     display: flex;
     align-items: center;
     gap: 8px;
     pointer-events: none;
+    animation: brand-burst 5.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .titlebar-brand-text {
@@ -246,6 +248,37 @@ input[type="password"]::-ms-clear {
     text-transform: uppercase;
     color: var(--text-primary);
     pointer-events: none;
+    animation: brand-text-burst 5.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes brand-burst {
+    0%, 74%, 100% {
+        transform: translateX(-50%) scale(1);
+        gap: 8px;
+        filter: drop-shadow(0 0 0 transparent);
+    }
+    81% {
+        transform: translateX(-50%) scale(1.06);
+        gap: 16px;
+        filter: drop-shadow(0 0 12px rgba(34, 255, 102, 0.65));
+    }
+    88% {
+        transform: translateX(-50%) scale(0.99);
+        gap: 7px;
+        filter: drop-shadow(0 0 3px rgba(34, 255, 102, 0.2));
+    }
+}
+
+@keyframes brand-text-burst {
+    0%, 74%, 100% {
+        letter-spacing: 0.08em;
+    }
+    81% {
+        letter-spacing: 0.34em;
+    }
+    88% {
+        letter-spacing: 0.06em;
+    }
 }
 
 .titlebar-controls {
@@ -368,9 +401,9 @@ input[type="password"]::-ms-clear {
 .success-banner {
     padding: 10px 13px;
     border-radius: var(--radius-sm);
-    background: rgba(35, 165, 90, 0.12);
-    border: 1px solid rgba(35, 165, 90, 0.32);
-    color: var(--success);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
     font-size: 13px;
     margin-bottom: 14px;
 }
@@ -692,6 +725,25 @@ input[type="password"]::-ms-clear {
     gap: 8px;
     margin-bottom: 2px;
 }
+.date-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 14px 0 6px;
+    user-select: none;
+}
+.date-divider-line {
+    flex: 1;
+    height: 1px;
+    background: var(--border-color);
+}
+.date-divider-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
 .message-author { font-weight: 600; font-size: 14px; color: var(--text-primary); }
 .message-time { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .message-content { font-size: 14px; color: var(--text-primary); word-break: break-word; line-height: 1.48; }
@@ -980,7 +1032,8 @@ input[type="password"]::-ms-clear {
 }
 
 .context-menu-item:hover {
-    background: var(--bg-hover);
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text-primary);
 }
 
 .context-menu-item.danger {
@@ -989,6 +1042,16 @@ input[type="password"]::-ms-clear {
 
 .context-menu-item.danger:hover {
     background: rgba(242, 63, 67, 0.14);
+}
+
+.btn-tab-active {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+}
+
+.btn-tab-active:hover {
+    background: rgba(255, 255, 255, 0.16);
 }
 
 .modal-backdrop {

@@ -118,6 +118,11 @@ pub enum WsEvent {
         conversation_id: Uuid,
         caller: UserSummary,
     },
+    #[serde(rename = "voice.call_accepted")]
+    CallAccepted {
+        conversation_id: Uuid,
+        user_id: Uuid,
+    },
     #[serde(rename = "voice.call_ended")]
     CallEnded {
         conversation_id: Uuid,

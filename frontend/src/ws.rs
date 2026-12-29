@@ -606,6 +606,16 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 store.incoming_call.set(Some((conversation_id, caller)));
             }
         }
+        WsEvent::CallAccepted {
+            conversation_id, ..
+        } => {
+            if store.active_dm_call.get_untracked() == Some(conversation_id) {
+                if let Some(res) = store.pending_dm_call.get_untracked() {
+                    store.pending_dm_call.set(None);
+                    crate::screens::groups_screens::connect_dm_livekit(store, res);
+                }
+            }
+        }
         WsEvent::CallEnded { conversation_id, .. } => {
             if store
                 .incoming_call
@@ -614,6 +624,17 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 .unwrap_or(false)
             {
                 store.incoming_call.set(None);
+            }
+            if store.active_dm_call.get_untracked() == Some(conversation_id) {
+                store.active_dm_call.set(None);
+                store.pending_dm_call.set(None);
+                store.voice_status.set("Bağlı değil".into());
+                store.voice_muted.set(false);
+                store.voice_deafened.set(false);
+                store.show_toast(false, "Arama sonlandırıldı.");
+                spawn_local(async move {
+                    let _ = crate::voice_bridge::leave().await;
+                });
             }
         }
         _ => {}

@@ -205,7 +205,7 @@ pub async fn search_users(
         JOIN user_settings us ON us.user_id = u.id
         WHERE u.id <> $1
           AND u.is_active = TRUE
-          AND (LOWER(u.username) LIKE LOWER($2) OR LOWER(p.display_name) LIKE LOWER($2))
+          AND (LOWER(u.username) LIKE LOWER($2) ESCAPE '\' OR LOWER(p.display_name) LIKE LOWER($2) ESCAPE '\')
           AND NOT EXISTS (
               SELECT 1 FROM blocked_users b
               WHERE (b.blocker_id = u.id AND b.blocked_id = $1)

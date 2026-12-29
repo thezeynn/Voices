@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use leptos::prelude::*;
 use uuid::Uuid;
 use voices_shared::{
-    ConversationDto, FriendListResponse, GroupDetailDto, GroupDto, GroupInvitationDto, MessageDto,
-    NotificationDto, UserSettingsDto, UserSummary, VoiceParticipantDto,
+    ConversationDto, FriendListResponse, GroupDetailDto, GroupDto, GroupInvitationDto,
+    JoinVoiceResponse, MessageDto, NotificationDto, UserSettingsDto, UserSummary,
+    VoiceParticipantDto,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,7 @@ pub struct AppStore {
     // Active Voice State
     pub active_voice_channel: RwSignal<Option<Uuid>>,
     pub active_dm_call: RwSignal<Option<Uuid>>,
+    pub pending_dm_call: RwSignal<Option<JoinVoiceResponse>>,
     pub incoming_call: RwSignal<Option<(Uuid, UserSummary)>>,
     pub voice_participants: RwSignal<Vec<VoiceParticipantDto>>,
     pub voice_channel_participants: RwSignal<HashMap<Uuid, Vec<VoiceParticipantDto>>>,
@@ -94,6 +96,7 @@ impl AppStore {
             toast: RwSignal::new(None),
             active_voice_channel: RwSignal::new(None),
             active_dm_call: RwSignal::new(None),
+            pending_dm_call: RwSignal::new(None),
             incoming_call: RwSignal::new(None),
             voice_participants: RwSignal::new(vec![]),
             voice_channel_participants: RwSignal::new(HashMap::new()),

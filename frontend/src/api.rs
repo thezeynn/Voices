@@ -29,12 +29,30 @@ pub const WS_BASE: &str = match option_env!("VOICES_WS_BASE") {
 
 thread_local! {
     static CLOCK_OFFSET_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    static CLOCK_CALIBRATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn adjust_clock_offset(server_dt: chrono::DateTime<chrono::Utc>) {
     let client_ms = js_sys::Date::now() as i64;
     let server_ms = server_dt.timestamp_millis();
-    CLOCK_OFFSET_MS.with(|c| c.set(client_ms - server_ms));
+    let raw_offset = client_ms - server_ms;
+    // Snap offset to nearest 60s when drift > 15s so minor latency never flips minutes
+    let snapped = if raw_offset.abs() < 15_000 {
+        0
+    } else {
+        ((raw_offset as f64 / 60_000.0).round() as i64) * 60_000
+    };
+    CLOCK_CALIBRATED.with(|cal| {
+        if !cal.get() {
+            CLOCK_OFFSET_MS.with(|c| c.set(snapped));
+            cal.set(true);
+        } else {
+            let cur = CLOCK_OFFSET_MS.with(|c| c.get());
+            if (snapped - cur).abs() >= 60_000 {
+                CLOCK_OFFSET_MS.with(|c| c.set(snapped));
+            }
+        }
+    });
 }
 
 pub fn clock_offset_ms() -> i64 {
@@ -454,7 +472,8 @@ pub async fn update_settings(req: UserSettingsDto) -> Result<UserSettingsDto, St
 }
 
 pub async fn search_users(q: &str) -> Result<Vec<UserSearchResult>, String> {
-    get_json(&format!("/users/search?q={q}")).await
+    let encoded: String = js_sys::encode_uri_component(q.trim()).into();
+    get_json(&format!("/users/search?q={encoded}")).await
 }
 
 // --- Friends ---

@@ -8,8 +8,8 @@ use crate::screens::auth_screens::AuthScreens;
 use crate::screens::chat_view::ChatView;
 use crate::screens::friends_screens::{FriendsView, UserSearchView};
 use crate::screens::groups_screens::{
-    join_dm_call, join_voice_channel, leave_dm_call, leave_voice_channel, GroupCreateView,
-    GroupManageView, VoiceChannelView,
+    accept_dm_call, join_dm_call, join_voice_channel, leave_dm_call, leave_voice_channel,
+    GroupCreateView, GroupManageView, VoiceChannelView,
 };
 use crate::screens::settings_screens::{NotificationsView, ProfileView, SettingsView};
 use crate::state::{apply_theme, AppStore, MainScreen};
@@ -210,6 +210,8 @@ pub fn App() -> impl IntoView {
         });
     };
 
+    let is_logged_in = Memo::new(move |_| store.current_user.get().is_some());
+
     // Attempt auto-login from persisted session on startup
     Effect::new(move |_| {
         if api::has_saved_session() {
@@ -256,9 +258,10 @@ pub fn App() -> impl IntoView {
                         </div>
                     }.into_any()
                 } else {
-                    match store.current_user.get() {
-                        None => view! { <AuthScreens store=store on_authenticated=hydrate_all /> }.into_any(),
-                        Some(_) => view! { <MainShell store=store /> }.into_any(),
+                    if is_logged_in.get() {
+                        view! { <MainShell store=store /> }.into_any()
+                    } else {
+                        view! { <AuthScreens store=store on_authenticated=hydrate_all /> }.into_any()
                     }
                 }
             }}
@@ -321,7 +324,10 @@ fn MainShell(store: AppStore) -> impl IntoView {
         });
     };
 
+    let group_open_gen = RwSignal::new(0u64);
     let open_group = move |group_id: Uuid| {
+        let my_gen = group_open_gen.get_untracked().wrapping_add(1);
+        group_open_gen.set(my_gen);
         if store
             .active_group
             .get_untracked()
@@ -368,15 +374,18 @@ fn MainShell(store: AppStore) -> impl IntoView {
         store.messages.set(vec![]);
         spawn_local(async move {
             if let Ok(detail) = api::get_group_detail(group_id).await {
+                store.group_cache.update(|c| {
+                    c.insert(group_id, detail.clone());
+                });
+                if group_open_gen.get_untracked() != my_gen {
+                    return;
+                }
+                store.active_group.set(Some(detail.clone()));
                 let first_text = detail
                     .channels
                     .iter()
                     .find(|c| c.channel_type == ChannelType::Text)
                     .map(|c| c.id);
-                store.group_cache.update(|c| {
-                    c.insert(group_id, detail.clone());
-                });
-                store.active_group.set(Some(detail));
                 if let Some(cid) = first_text {
                     store.main_screen.set(MainScreen::TextChannel {
                         group_id,
@@ -584,9 +593,9 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         {(group_unread > 0).then(|| view! { <span class="badge">{group_unread}</span> })}
                                         {is_selected.then(|| view! {
                                             <button class="icon-btn ghost sm-icon" title="Grup Ayarları" on:click=move |_| store.main_screen.set(MainScreen::GroupManage(gid))>
-                                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                                                    <circle cx="8" cy="8" r="2.2"/>
-                                                    <path d="M8 1.8v1.2M8 13v1.2M3.2 4.2l.9.9M11.9 11.9l.9.9M1.8 8H3M13 8h1.2M3.2 11.8l.9-.9M11.9 4.1l.9-.9"/>
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                                    <circle cx="12" cy="12" r="3"/>
+                                                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
                                                 </svg>
                                             </button>
                                         })}
@@ -679,10 +688,13 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         <div style="display:flex; gap:6px; margin-top:4px;">
                             <button class="btn btn-primary btn-sm" style="flex:1;" on:click=move |_| {
                                 store.main_screen.set(MainScreen::DirectMessage(cid));
-                                join_dm_call(store, cid);
+                                accept_dm_call(store, cid);
                             }>"Katıl"</button>
                             <button class="btn btn-danger btn-sm" style="flex:1;" on:click=move |_| {
                                 store.incoming_call.set(None);
+                                spawn_local(async move {
+                                    let _ = api::leave_dm_call(cid).await;
+                                });
                             }>"Reddet"</button>
                         </div>
                     </div>
@@ -721,6 +733,12 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         let next = !store.voice_deafened.get();
                                         store.voice_deafened.set(next);
                                         voice_bridge::setDeafened(next);
+                                        if next && !store.voice_muted.get_untracked() {
+                                            store.voice_muted.set(true);
+                                            spawn_local(async move {
+                                                let _ = voice_bridge::setMuted(true).await;
+                                            });
+                                        }
                                     }
                                 >
                                     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9V8a5 5 0 0 1 10 0v1"/><rect x="2" y="9" width="2.5" height="4" rx="1"/><rect x="11.5" y="9" width="2.5" height="4" rx="1"/></svg>
@@ -783,18 +801,30 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         let next = !store.voice_deafened.get();
                                         store.voice_deafened.set(next);
                                         voice_bridge::setDeafened(next);
+                                        if next && !store.voice_muted.get_untracked() {
+                                            store.voice_muted.set(true);
+                                            spawn_local(async move {
+                                                let _ = voice_bridge::setMuted(true).await;
+                                            });
+                                        }
                                         if let Some(me) = store.current_user.get_untracked() {
                                             store.voice_participants.update(|l| {
-                                                if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_deafened = next; }
+                                                if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) {
+                                                    p.is_deafened = next;
+                                                    if next { p.is_muted = true; }
+                                                }
                                             });
                                             store.voice_channel_participants.update(|map| {
                                                 if let Some(l) = map.get_mut(&vc_id) {
-                                                    if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_deafened = next; }
+                                                    if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) {
+                                                        p.is_deafened = next;
+                                                        if next { p.is_muted = true; }
+                                                    }
                                                 }
                                             });
                                         }
                                         spawn_local(async move {
-                                            let _ = api::update_voice_state(vc_id, UpdateVoiceStateRequest { is_muted: None, is_deafened: Some(next), is_speaking: None }).await;
+                                            let _ = api::update_voice_state(vc_id, UpdateVoiceStateRequest { is_muted: if next { Some(true) } else { None }, is_deafened: Some(next), is_speaking: None }).await;
                                         });
                                     }
                                 >
@@ -835,9 +865,9 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         })}
                     </button>
                     <button class="icon-btn ghost" title="Ayarlar" on:click=move |_| store.main_screen.set(MainScreen::SettingsApp)>
-                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                            <circle cx="8" cy="8" r="2.3"/>
-                            <path d="M8 1.5v1.4M8 13.1v1.4M2.9 3.9l1 1M12.1 12.1l1 1M1.5 8h1.4M13.1 8h1.4M2.9 12.1l1-1M12.1 3.9l1-1"/>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="12" r="3"/>
+                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
                         </svg>
                     </button>
                     <button
@@ -900,9 +930,34 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                 let st_class = format!("status-dot status-{}", c.peer.status.as_str());
                                                 let initial = c.peer.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                                                 let avatar = c.peer.avatar_url.map(|u| api::resolve_media_url(&u));
+                                                let (last_preview, last_time) = match &c.last_message {
+                                                    Some(m) if m.deleted_at.is_some() => (
+                                                        "[Mesaj silindi]".to_string(),
+                                                        crate::screens::chat_view::format_local_hhmm(m.created_at),
+                                                    ),
+                                                    Some(m) => {
+                                                        let preview = if m.content.trim().is_empty() {
+                                                            "Ek gönderildi".to_string()
+                                                        } else {
+                                                            let mut p: String = m.content.chars().take(48).collect();
+                                                            if m.content.chars().count() > 48 {
+                                                                p.push_str("...");
+                                                            }
+                                                            p
+                                                        };
+                                                        (
+                                                            format!("{}: {}", m.sender.display_name, preview),
+                                                            crate::screens::chat_view::format_local_hhmm(m.created_at),
+                                                        )
+                                                    }
+                                                    None => (
+                                                        String::new(),
+                                                        crate::screens::chat_view::format_local_hhmm(c.updated_at),
+                                                    ),
+                                                };
                                                 view! {
                                                     <div class="list-row" style="cursor:pointer;" on:click=move |_| open_dm(cid)>
-                                                        <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                                                        <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
                                                             <div class="avatar sm">
                                                                 {match avatar {
                                                                     Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
@@ -910,12 +965,20 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                 }}
                                                             </div>
                                                             <span class=st_class></span>
-                                                            <div style="min-width:0;">
-                                                                <strong>{c.peer.display_name}</strong>
-                                                                <span style="color:var(--text-secondary); margin-left:8px; font-size:12px;">{format!("@{}", c.peer.username)}</span>
+                                                            <div style="min-width:0; flex:1;">
+                                                                <div style="display:flex; align-items:baseline; gap:8px;">
+                                                                    <strong>{c.peer.display_name}</strong>
+                                                                    <span style="color:var(--text-secondary); font-size:12px;">{format!("@{}", c.peer.username)}</span>
+                                                                </div>
+                                                                {(!last_preview.is_empty()).then(|| view! {
+                                                                    <div style="font-size:12.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;">
+                                                                        {last_preview}
+                                                                    </div>
+                                                                })}
                                                             </div>
                                                         </div>
-                                                        <div style="display:flex; align-items:center; gap:8px;">
+                                                        <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+                                                            <span style="font-size:11.5px; color:var(--text-muted); font-variant-numeric:tabular-nums;">{last_time}</span>
                                                             {(c.unread_count > 0).then(|| view! { <span class="badge">{c.unread_count}</span> })}
                                                             <span class="btn btn-surface btn-sm">"Sohbeti Aç"</span>
                                                         </div>
@@ -1056,10 +1119,24 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                             </div>
                                                             <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{p.user.display_name}</span>
                                                         </span>
-                                                        <span style="display:flex; gap:4px; font-size:11px;">
+                                                        <span style="display:flex; align-items:center; gap:6px; font-size:11px;">
                                                             {p.is_speaking.then(|| view! { <span class="status-dot status-online" title="Konuşuyor"></span> })}
-                                                            {p.is_muted.then(|| view! { <span style="color:var(--danger);" title="Susturulmuş">"M"</span> })}
-                                                            {p.is_deafened.then(|| view! { <span style="color:var(--warning);" title="Sağırlaştırılmış">"S"</span> })}
+                                                            <span style=if p.is_muted { "display:inline-flex; color:var(--danger);" } else { "display:inline-flex; color:var(--success);" } title=if p.is_muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
+                                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                                                    <path d="M3 8a5 5 0 0 0 10 0"/>
+                                                                    <path d="M8 13v2"/>
+                                                                    {p.is_muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                                                </svg>
+                                                            </span>
+                                                            <span style=if p.is_deafened { "display:inline-flex; color:var(--danger);" } else { "display:inline-flex; color:var(--success);" } title=if p.is_deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
+                                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                                                    {p.is_deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                                                </svg>
+                                                            </span>
                                                         </span>
                                                     </div>
                                                 }
@@ -1069,38 +1146,85 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                 }.into_any()
                             } else {
                                 match store.active_group.get() {
-                                    Some(detail) => view! {
-                                        <div>
-                                            <div style="padding:4px 8px 12px; font-size:12.5px; color:var(--text-secondary); line-height:1.45;">
-                                                {if detail.group.description.is_empty() { "Açıklama yok".into() } else { detail.group.description }}
-                                            </div>
-                                            <div class="nav-section-title"><span>{format!("Üyeler ({})", detail.members.len())}</span></div>
-                                            {detail.members.into_iter().map(|m| {
-                                                let st = format!("status-dot status-{}", m.user.status.as_str());
-                                                let initial = m.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                                                let avatar = m.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
-                                                let u_click = m.user.clone();
-                                                view! {
-                                                    <div class="nav-item" style="padding:7px 8px; cursor:pointer;" on:click=move |_| {
-                                                        member_action_msg.set(None);
-                                                        selected_member.set(Some(u_click.clone()));
-                                                    }>
-                                                        <span style="display:flex; align-items:center; gap:9px; min-width:0;">
-                                                            <div class="avatar sm">
-                                                                {match avatar {
-                                                                    Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                                    None => view! { <span>{initial}</span> }.into_any(),
-                                                                }}
-                                                            </div>
-                                                            <span class=st></span>
-                                                            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{m.user.display_name}</span>
-                                                        </span>
-                                                        <span style="font-size:11px; color:var(--text-muted);">{m.role.as_str()}</span>
+                                    Some(detail) => {
+                                        let (online_members, offline_members): (Vec<_>, Vec<_>) = detail
+                                            .members
+                                            .into_iter()
+                                            .partition(|m| {
+                                                !matches!(
+                                                    m.user.status,
+                                                    voices_shared::PresenceStatus::Offline
+                                                        | voices_shared::PresenceStatus::Invisible
+                                                )
+                                            });
+                                        let online_count = online_members.len();
+                                        let offline_count = offline_members.len();
+                                        view! {
+                                            <div>
+                                                <div style="padding:4px 8px 12px; font-size:12.5px; color:var(--text-secondary); line-height:1.45;">
+                                                    {if detail.group.description.is_empty() { "Açıklama yok".into() } else { detail.group.description }}
+                                                </div>
+                                                {(!online_members.is_empty()).then(|| view! {
+                                                    <div>
+                                                        <div class="nav-section-title"><span>{format!("Çevrimiçi ({})", online_count)}</span></div>
+                                                        {online_members.into_iter().map(|m| {
+                                                            let st = format!("status-dot status-{}", m.user.status.as_str());
+                                                            let initial = m.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                                            let avatar = m.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                                            let u_click = m.user.clone();
+                                                            view! {
+                                                                <div class="nav-item" style="padding:7px 8px; cursor:pointer;" on:click=move |_| {
+                                                                    member_action_msg.set(None);
+                                                                    selected_member.set(Some(u_click.clone()));
+                                                                }>
+                                                                    <span style="display:flex; align-items:center; gap:9px; min-width:0;">
+                                                                        <div class="avatar sm">
+                                                                            {match avatar {
+                                                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                None => view! { <span>{initial}</span> }.into_any(),
+                                                                            }}
+                                                                        </div>
+                                                                        <span class=st></span>
+                                                                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{m.user.display_name}</span>
+                                                                    </span>
+                                                                    <span style="font-size:11px; color:var(--text-muted);">{m.role.as_str()}</span>
+                                                                </div>
+                                                            }
+                                                        }).collect_view()}
                                                     </div>
-                                                }
-                                            }).collect_view()}
-                                        </div>
-                                    }.into_any(),
+                                                })}
+                                                {(!offline_members.is_empty()).then(|| view! {
+                                                    <div>
+                                                        <div class="nav-section-title"><span>{format!("Çevrimdışı ({})", offline_count)}</span></div>
+                                                        {offline_members.into_iter().map(|m| {
+                                                            let st = format!("status-dot status-{}", m.user.status.as_str());
+                                                            let initial = m.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                                            let avatar = m.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                                            let u_click = m.user.clone();
+                                                            view! {
+                                                                <div class="nav-item" style="padding:7px 8px; cursor:pointer; opacity:0.65;" on:click=move |_| {
+                                                                    member_action_msg.set(None);
+                                                                    selected_member.set(Some(u_click.clone()));
+                                                                }>
+                                                                    <span style="display:flex; align-items:center; gap:9px; min-width:0;">
+                                                                        <div class="avatar sm">
+                                                                            {match avatar {
+                                                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                None => view! { <span>{initial}</span> }.into_any(),
+                                                                            }}
+                                                                        </div>
+                                                                        <span class=st></span>
+                                                                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{m.user.display_name}</span>
+                                                                    </span>
+                                                                    <span style="font-size:11px; color:var(--text-muted);">{m.role.as_str()}</span>
+                                                                </div>
+                                                            }
+                                                        }).collect_view()}
+                                                    </div>
+                                                })}
+                                            </div>
+                                        }.into_any()
+                                    }
                                     None => view! {
                                         <div>
                                             {move || {
@@ -1108,29 +1232,77 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                 if friends.is_empty() {
                                                     view! { <div style="padding:8px; font-size:12.5px; color:var(--text-muted);">"Henüz aktif arkadaş yok."</div> }.into_any()
                                                 } else {
-                                                    friends.into_iter().map(|f| {
-                                                        let st = format!("status-dot status-{}", f.status.as_str());
-                                                        let initial = f.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                                                        let avatar = f.avatar_url.clone().map(|u| api::resolve_media_url(&u));
-                                                        let u_click = f.clone();
-                                                        view! {
-                                                            <div class="nav-item" style="padding:7px 8px; cursor:pointer;" on:click=move |_| {
-                                                                member_action_msg.set(None);
-                                                                selected_member.set(Some(u_click.clone()));
-                                                            }>
-                                                                <span style="display:flex; align-items:center; gap:9px; min-width:0;">
-                                                                    <div class="avatar sm">
-                                                                        {match avatar {
-                                                                            Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                                            None => view! { <span>{initial}</span> }.into_any(),
-                                                                        }}
-                                                                    </div>
-                                                                    <span class=st></span>
-                                                                    <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{f.display_name}</span>
-                                                                </span>
-                                                            </div>
-                                                        }
-                                                    }).collect_view().into_any()
+                                                    let (online_friends, offline_friends): (Vec<_>, Vec<_>) = friends
+                                                        .into_iter()
+                                                        .partition(|f| {
+                                                            !matches!(
+                                                                f.status,
+                                                                voices_shared::PresenceStatus::Offline
+                                                                    | voices_shared::PresenceStatus::Invisible
+                                                            )
+                                                        });
+                                                    let on_cnt = online_friends.len();
+                                                    let off_cnt = offline_friends.len();
+                                                    view! {
+                                                        <div>
+                                                            {(!online_friends.is_empty()).then(|| view! {
+                                                                <div>
+                                                                    <div class="nav-section-title"><span>{format!("Çevrimiçi ({})", on_cnt)}</span></div>
+                                                                    {online_friends.into_iter().map(|f| {
+                                                                        let st = format!("status-dot status-{}", f.status.as_str());
+                                                                        let initial = f.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                                                        let avatar = f.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                                                        let u_click = f.clone();
+                                                                        view! {
+                                                                            <div class="nav-item" style="padding:7px 8px; cursor:pointer;" on:click=move |_| {
+                                                                                member_action_msg.set(None);
+                                                                                selected_member.set(Some(u_click.clone()));
+                                                                            }>
+                                                                                <span style="display:flex; align-items:center; gap:9px; min-width:0;">
+                                                                                    <div class="avatar sm">
+                                                                                        {match avatar {
+                                                                                            Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                            None => view! { <span>{initial}</span> }.into_any(),
+                                                                                        }}
+                                                                                    </div>
+                                                                                    <span class=st></span>
+                                                                                    <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{f.display_name}</span>
+                                                                                </span>
+                                                                            </div>
+                                                                        }
+                                                                    }).collect_view()}
+                                                                </div>
+                                                            })}
+                                                            {(!offline_friends.is_empty()).then(|| view! {
+                                                                <div>
+                                                                    <div class="nav-section-title"><span>{format!("Çevrimdışı ({})", off_cnt)}</span></div>
+                                                                    {offline_friends.into_iter().map(|f| {
+                                                                        let st = format!("status-dot status-{}", f.status.as_str());
+                                                                        let initial = f.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                                                        let avatar = f.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                                                        let u_click = f.clone();
+                                                                        view! {
+                                                                            <div class="nav-item" style="padding:7px 8px; cursor:pointer; opacity:0.65;" on:click=move |_| {
+                                                                                member_action_msg.set(None);
+                                                                                selected_member.set(Some(u_click.clone()));
+                                                                            }>
+                                                                                <span style="display:flex; align-items:center; gap:9px; min-width:0;">
+                                                                                    <div class="avatar sm">
+                                                                                        {match avatar {
+                                                                                            Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                            None => view! { <span>{initial}</span> }.into_any(),
+                                                                                        }}
+                                                                                    </div>
+                                                                                    <span class=st></span>
+                                                                                    <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{f.display_name}</span>
+                                                                                </span>
+                                                                            </div>
+                                                                        }
+                                                                    }).collect_view()}
+                                                                </div>
+                                                            })}
+                                                        </div>
+                                                    }.into_any()
                                                 }
                                             }}
                                         </div>

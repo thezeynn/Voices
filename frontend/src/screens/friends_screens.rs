@@ -34,6 +34,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
     let feedback = RwSignal::new(Option::<String>::None);
     let invite_target = RwSignal::new(Option::<UserSummary>::None);
     let invite_status = RwSignal::new(Option::<String>::None);
+    let action_menu = RwSignal::new(Option::<(UserSummary, i32, i32)>::None);
 
     let refresh_friends = move || {
         spawn_local(async move {
@@ -94,15 +95,15 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
         </div>
         <div class="center-body">
             <div class="tabs">
-                <button class=move || if store.main_screen.get() == MainScreen::FriendsAll { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsAll { "btn btn-tab-active btn-sm" } else { "btn btn-surface btn-sm" }
                     on:click=move |_| store.main_screen.set(MainScreen::FriendsAll)>"Tüm Arkadaşlar"</button>
-                <button class=move || if store.main_screen.get() == MainScreen::FriendsOnline { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsOnline { "btn btn-tab-active btn-sm" } else { "btn btn-surface btn-sm" }
                     on:click=move |_| store.main_screen.set(MainScreen::FriendsOnline)>"Çevrimiçi"</button>
-                <button class=move || if store.main_screen.get() == MainScreen::FriendsIncoming { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsIncoming { "btn btn-tab-active btn-sm" } else { "btn btn-surface btn-sm" }
                     on:click=move |_| store.main_screen.set(MainScreen::FriendsIncoming)>
                     {move || format!("Gelen ({})", store.friends.get().incoming_requests.len())}
                 </button>
-                <button class=move || if store.main_screen.get() == MainScreen::FriendsOutgoing { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                <button class=move || if store.main_screen.get() == MainScreen::FriendsOutgoing { "btn btn-tab-active btn-sm" } else { "btn btn-surface btn-sm" }
                     on:click=move |_| store.main_screen.set(MainScreen::FriendsOutgoing)>
                     {move || format!("Giden ({})", store.friends.get().outgoing_requests.len())}
                 </button>
@@ -121,8 +122,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                             online.into_iter().map(|u| {
                                 let uid = u.id;
                                 let u_click = u.clone();
-                                let u_btn = u.clone();
-                                let has_groups = store.groups.get().iter().any(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin));
+                                let u_menu = u.clone();
                                 let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
                                     <div class="list-row">
@@ -137,17 +137,22 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                                 <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
                                             </div>
                                         </div>
-                                        <div style="display:flex; gap:6px;">
+                                        <div style="display:flex; align-items:center; gap:6px;">
                                             <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
-                                            {has_groups.then(|| {
-                                                let u_btn = u_btn.clone();
-                                                view! {
-                                                    <button class="btn btn-surface btn-sm" on:click=move |_| {
-                                                        invite_status.set(None);
-                                                        invite_target.set(Some(u_btn.clone()));
-                                                    }>"Gruba Davet Et"</button>
+                                            <button
+                                                class="icon-btn ghost"
+                                                title="Diğer İşlemler"
+                                                on:click=move |ev: web_sys::MouseEvent| {
+                                                    ev.stop_propagation();
+                                                    action_menu.set(Some((u_menu.clone(), ev.client_x(), ev.client_y())));
                                                 }
-                                            })}
+                                            >
+                                                <svg viewBox="0 0 16 16" fill="currentColor">
+                                                    <circle cx="8" cy="3" r="1.4"/>
+                                                    <circle cx="8" cy="8" r="1.4"/>
+                                                    <circle cx="8" cy="13" r="1.4"/>
+                                                </svg>
+                                            </button>
                                         </div>
                                     </div>
                                 }
@@ -221,8 +226,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                             data.friends.into_iter().map(|u| {
                                 let uid = u.id;
                                 let u_click = u.clone();
-                                let u_btn = u.clone();
-                                let has_groups = store.groups.get().iter().any(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin));
+                                let u_menu = u.clone();
                                 let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
                                     <div class="list-row">
@@ -237,29 +241,22 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                                 <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
                                             </div>
                                         </div>
-                                        <div style="display:flex; gap:6px;">
+                                        <div style="display:flex; align-items:center; gap:6px;">
                                             <button class="btn btn-primary btn-sm" on:click=move |_| open_dm(uid)>"Mesaj Gönder"</button>
-                                            {has_groups.then(|| {
-                                                let u_btn = u_btn.clone();
-                                                view! {
-                                                    <button class="btn btn-surface btn-sm" on:click=move |_| {
-                                                        invite_status.set(None);
-                                                        invite_target.set(Some(u_btn.clone()));
-                                                    }>"Gruba Davet Et"</button>
+                                            <button
+                                                class="icon-btn ghost"
+                                                title="Diğer İşlemler"
+                                                on:click=move |ev: web_sys::MouseEvent| {
+                                                    ev.stop_propagation();
+                                                    action_menu.set(Some((u_menu.clone(), ev.client_x(), ev.client_y())));
                                                 }
-                                            })}
-                                            <button class="btn btn-surface btn-sm" on:click=move |_| {
-                                                spawn_local(async move {
-                                                    let _ = api::remove_friend(uid).await;
-                                                    refresh_friends();
-                                                });
-                                            }>"Çıkar"</button>
-                                            <button class="btn btn-danger btn-sm" on:click=move |_| {
-                                                spawn_local(async move {
-                                                    let _ = api::block_user(uid).await;
-                                                    refresh_friends();
-                                                });
-                                            }>"Engelle"</button>
+                                            >
+                                                <svg viewBox="0 0 16 16" fill="currentColor">
+                                                    <circle cx="8" cy="3" r="1.4"/>
+                                                    <circle cx="8" cy="8" r="1.4"/>
+                                                    <circle cx="8" cy="13" r="1.4"/>
+                                                </svg>
+                                            </button>
                                         </div>
                                     </div>
                                 }
@@ -268,6 +265,59 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                     }
                 }
             }}
+
+            {move || action_menu.get().map(|(u, x, y)| {
+                let uid = u.id;
+                let u_for_invite = u.clone();
+                view! {
+                    <div class="context-menu-backdrop" on:click=move |_| action_menu.set(None) on:contextmenu=move |ev: web_sys::MouseEvent| { ev.prevent_default(); action_menu.set(None); }>
+                        <div
+                            class="context-menu"
+                            style=format!("left: {}px; top: {}px; transform: translateX(-85%);", x, y)
+                            on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()
+                        >
+                            <button class="context-menu-item" on:click=move |_| {
+                                action_menu.set(None);
+                                open_dm(uid);
+                            }>"Mesaj Gönder"</button>
+                            <button class="context-menu-item" on:click=move |_| {
+                                action_menu.set(None);
+                                spawn_local(async move {
+                                    if let Ok(conv) = api::open_dm(uid).await {
+                                        let cid = conv.id;
+                                        store.conversations.update(|list| {
+                                            if !list.iter().any(|c| c.id == cid) {
+                                                list.insert(0, conv);
+                                            }
+                                        });
+                                        store.main_screen.set(MainScreen::DirectMessage(cid));
+                                        join_dm_call(store, cid);
+                                    }
+                                });
+                            }>"Sesli Ara"</button>
+                            <button class="context-menu-item" on:click=move |_| {
+                                action_menu.set(None);
+                                invite_status.set(None);
+                                invite_target.set(Some(u_for_invite.clone()));
+                            }>"Gruba Davet Et"</button>
+                            <button class="context-menu-item" on:click=move |_| {
+                                action_menu.set(None);
+                                spawn_local(async move {
+                                    let _ = api::remove_friend(uid).await;
+                                    refresh_friends();
+                                });
+                            }>"Arkadaşlıktan Çıkar"</button>
+                            <button class="context-menu-item danger" on:click=move |_| {
+                                action_menu.set(None);
+                                spawn_local(async move {
+                                    let _ = api::block_user(uid).await;
+                                    refresh_friends();
+                                });
+                            }>"Engelle"</button>
+                        </div>
+                    </div>
+                }
+            })}
 
             {move || invite_target.get().map(|u| {
                 let uid = u.id;
@@ -354,6 +404,9 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let results = RwSignal::new(Vec::<UserSearchResult>::new());
     let status_msg = RwSignal::new(Option::<String>::None);
+    let search_menu = RwSignal::new(Option::<(UserSummary, FriendState, i32, i32)>::None);
+    let invite_target = RwSignal::new(Option::<UserSummary>::None);
+    let invite_status = RwSignal::new(Option::<String>::None);
 
     let do_search = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -361,9 +414,15 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
         if q.trim().is_empty() {
             return;
         }
+        status_msg.set(None);
         spawn_local(async move {
             match api::search_users(&q).await {
-                Ok(r) => results.set(r),
+                Ok(r) => {
+                    if r.is_empty() {
+                        status_msg.set(Some("Eşleşen kullanıcı bulunamadı.".into()));
+                    }
+                    results.set(r);
+                }
                 Err(e) => status_msg.set(Some(e)),
             }
         });
@@ -385,10 +444,15 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
                 />
                 <button class="btn btn-primary" type="submit">"Ara"</button>
             </form>
-            {move || status_msg.get().map(|m| view! { <div class="success-banner">{m}</div> })}
+            {move || status_msg.get().map(|m| view! {
+                <div style="background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px;">
+                    {m}
+                </div>
+            })}
             {move || results.get().into_iter().map(|item| {
                 let uid = item.user.id;
                 let state = item.friend_state;
+                let u_menu = item.user.clone();
                 view! {
                     <div class="list-row">
                         <div style="display:flex; align-items:center; gap:10px;">
@@ -399,7 +463,7 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
                                 <div style="font-size:12px; color:var(--text-secondary);">{item.user.bio}</div>
                             </div>
                         </div>
-                        <div>
+                        <div style="display:flex; align-items:center; gap:6px;">
                             {match state {
                                 FriendState::None => view! {
                                     <button class="btn btn-primary btn-sm" on:click=move |_| {
@@ -428,10 +492,141 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
                                 FriendState::PendingIncoming => view! { <span style="color:var(--accent); font-size:12px;">"Onay Bekliyor"</span> }.into_any(),
                                 FriendState::Blocked => view! { <span style="color:var(--danger); font-size:12px;">"Engellendi"</span> }.into_any(),
                             }}
+                            <button
+                                class="icon-btn ghost"
+                                title="Diğer İşlemler"
+                                on:click=move |ev: web_sys::MouseEvent| {
+                                    ev.stop_propagation();
+                                    search_menu.set(Some((u_menu.clone(), state, ev.client_x(), ev.client_y())));
+                                }
+                            >
+                                <svg viewBox="0 0 16 16" fill="currentColor">
+                                    <circle cx="8" cy="3" r="1.4"/>
+                                    <circle cx="8" cy="8" r="1.4"/>
+                                    <circle cx="8" cy="13" r="1.4"/>
+                                </svg>
+                            </button>
                         </div>
                     </div>
                 }
             }).collect_view()}
+
+            {move || search_menu.get().map(|(u, state, x, y)| {
+                let uid = u.id;
+                let u_for_invite = u.clone();
+                view! {
+                    <div class="context-menu-backdrop" on:click=move |_| search_menu.set(None) on:contextmenu=move |ev: web_sys::MouseEvent| { ev.prevent_default(); search_menu.set(None); }>
+                        <div
+                            class="context-menu"
+                            style=format!("left: {}px; top: {}px; transform: translateX(-85%);", x, y)
+                            on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()
+                        >
+                            <button class="context-menu-item" on:click=move |_| {
+                                search_menu.set(None);
+                                spawn_local(async move {
+                                    match api::open_dm(uid).await {
+                                        Ok(conv) => {
+                                            let cid = conv.id;
+                                            store.conversations.update(|list| {
+                                                if !list.iter().any(|c| c.id == cid) {
+                                                    list.insert(0, conv);
+                                                }
+                                            });
+                                            store.main_screen.set(MainScreen::DirectMessage(cid));
+                                        }
+                                        Err(e) => status_msg.set(Some(e)),
+                                    }
+                                });
+                            }>"Mesaj Gönder"</button>
+                            <button class="context-menu-item" on:click=move |_| {
+                                search_menu.set(None);
+                                invite_status.set(None);
+                                invite_target.set(Some(u_for_invite.clone()));
+                            }>"Gruba Davet Et"</button>
+                            {(state == FriendState::Friends).then(|| view! {
+                                <button class="context-menu-item" on:click=move |_| {
+                                    search_menu.set(None);
+                                    spawn_local(async move {
+                                        let _ = api::remove_friend(uid).await;
+                                        if let Ok(list) = api::list_friends().await {
+                                            store.friends.set(list);
+                                        }
+                                    });
+                                }>"Arkadaşlıktan Çıkar"</button>
+                            })}
+                            {(state != FriendState::Blocked).then(|| view! {
+                                <button class="context-menu-item danger" on:click=move |_| {
+                                    search_menu.set(None);
+                                    spawn_local(async move {
+                                        let _ = api::block_user(uid).await;
+                                        if let Ok(list) = api::list_friends().await {
+                                            store.friends.set(list);
+                                        }
+                                    });
+                                }>"Engelle"</button>
+                            })}
+                        </div>
+                    </div>
+                }
+            })}
+
+            {move || invite_target.get().map(|u| {
+                let uid = u.id;
+                let g_cache = store.group_cache.get();
+                let active_g = store.active_group.get();
+                let invitable_groups: Vec<_> = store.groups.get().into_iter()
+                    .filter(|g| matches!(g.my_role, GroupRole::Owner | GroupRole::Admin))
+                    .filter(|g| {
+                        let in_cache = g_cache.get(&g.id).map(|d| d.members.iter().any(|m| m.user.id == uid)).unwrap_or(false);
+                        let in_active = active_g.as_ref().filter(|d| d.group.id == g.id).map(|d| d.members.iter().any(|m| m.user.id == uid)).unwrap_or(false);
+                        !in_cache && !in_active
+                    })
+                    .collect();
+                view! {
+                    <div class="modal-backdrop" on:click=move |_| invite_target.set(None)>
+                        <div class="modal-card" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                            <div style="display:flex; align-items:center; gap:10px;">
+                                {render_user_avatar(&u)}
+                                <div>
+                                    <h3 style="margin:0;">{u.display_name.clone()}</h3>
+                                    <span style="font-size:12.5px; color:var(--text-secondary);">{format!("@{}", u.username)}</span>
+                                </div>
+                            </div>
+                            {move || invite_status.get().map(|m| view! {
+                                <div class="success-banner" style="margin:0;">{m}</div>
+                            })}
+                            <div style="display:flex; flex-direction:column; gap:6px;">
+                                <span style="font-size:12.5px; color:var(--text-secondary); font-weight:600;">"Gruba Davet Et"</span>
+                                {if invitable_groups.is_empty() {
+                                    view! { <p style="font-size:12.5px; color:var(--text-muted); margin:0;">"Davet edebileceğin uygun bir grup yok."</p> }.into_any()
+                                } else {
+                                    invitable_groups.into_iter().map(|g| {
+                                        let gid = g.id;
+                                        let gname = g.name.clone();
+                                        view! {
+                                            <div class="list-row" style="padding:8px 10px;">
+                                                <span>{g.name}</span>
+                                                <button class="btn btn-primary btn-sm" on:click=move |_| {
+                                                    let gn = gname.clone();
+                                                    spawn_local(async move {
+                                                        match api::invite_group_member(gid, uid).await {
+                                                            Ok(_) => invite_status.set(Some(format!("'{}' grubuna davet gönderildi.", gn))),
+                                                            Err(e) => invite_status.set(Some(e)),
+                                                        }
+                                                    });
+                                                }>"Davet Et"</button>
+                                            </div>
+                                        }
+                                    }).collect_view().into_any()
+                                }}
+                            </div>
+                            <div style="display:flex; justify-content:flex-end;">
+                                <button class="btn btn-surface btn-sm" on:click=move |_| invite_target.set(None)>"Kapat"</button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
         </div>
     }
 }

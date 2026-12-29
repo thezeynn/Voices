@@ -312,13 +312,29 @@ pub async fn join_dm_call(
     )?;
 
     if peer_id != user_id {
-        state.ws_hub.send_to_user(
-            peer_id,
-            &WsEvent::IncomingCall {
-                conversation_id,
-                caller: user.clone(),
-            },
-        );
+        let is_answering = state
+            .dm_calls
+            .get(&conversation_id)
+            .map(|caller| *caller != user_id)
+            .unwrap_or(false);
+        if is_answering {
+            state.ws_hub.send_to_user(
+                peer_id,
+                &WsEvent::CallAccepted {
+                    conversation_id,
+                    user_id,
+                },
+            );
+        } else {
+            state.dm_calls.insert(conversation_id, user_id);
+            state.ws_hub.send_to_user(
+                peer_id,
+                &WsEvent::IncomingCall {
+                    conversation_id,
+                    caller: user.clone(),
+                },
+            );
+        }
     }
 
     Ok(JoinVoiceResponse {
@@ -345,6 +361,7 @@ pub async fn leave_dm_call(
     user_id: Uuid,
     conversation_id: Uuid,
 ) -> AppResult<()> {
+    state.dm_calls.remove(&conversation_id);
     let peer_id = get_dm_peer_id(&state.db, conversation_id, user_id).await?;
     if peer_id != user_id {
         state.ws_hub.send_to_user(

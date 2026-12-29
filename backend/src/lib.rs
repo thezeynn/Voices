@@ -40,6 +40,7 @@ pub struct AppState {
     /// Short-lived cache of valid (session_id -> (user_id, verified_at)) to avoid remote DB round-trip per request
     pub session_cache: Arc<DashMap<Uuid, (Uuid, Instant)>>,
     pub oauth_states: Arc<DashMap<String, Option<voices_shared::AuthResponse>>>,
+    pub dm_calls: Arc<DashMap<Uuid, Uuid>>,
 }
 
 impl AppState {
@@ -51,6 +52,7 @@ impl AppState {
             rate_limits: Arc::new(DashMap::new()),
             session_cache: Arc::new(DashMap::new()),
             oauth_states: Arc::new(DashMap::new()),
+            dm_calls: Arc::new(DashMap::new()),
         }
     }
 }

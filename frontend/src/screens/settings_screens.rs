@@ -221,23 +221,43 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
 #[component]
 pub fn SettingsView(store: AppStore) -> impl IntoView {
     let status = RwSignal::new(Option::<String>::None);
-    let custom_status = RwSignal::new(String::new());
+    let custom_status = RwSignal::new(
+        store
+            .current_user
+            .get_untracked()
+            .map(|u| u.custom_status)
+            .unwrap_or_default(),
+    );
+    let save_gen = RwSignal::new(0u64);
+    let presence_gen = RwSignal::new(0u64);
+    let has_settings = Memo::new(move |_| store.settings.get().is_some());
 
-    let save_settings = move |mut s: voices_shared::UserSettingsDto| {
-        let theme = s.theme.clone();
-        apply_theme(&theme);
-        store.settings.set(Some(s.clone()));
+    let apply_setting = move |mutate: Box<dyn FnOnce(&mut voices_shared::UserSettingsDto)>| {
+        let mut updated_opt = None;
+        store.settings.update(|opt| {
+            if let Some(s) = opt {
+                mutate(s);
+                apply_theme(&s.theme);
+                updated_opt = Some(s.clone());
+            }
+        });
+        let Some(next) = updated_opt else { return };
+        let my_gen = save_gen.try_get_untracked().unwrap_or(0).wrapping_add(1);
+        let _ = save_gen.try_set(my_gen);
+        let _ = status.try_set(Some("Ayarlar kaydedildi".into()));
+        store.show_toast(false, "Ayarlar kaydedildi");
         spawn_local(async move {
-            match api::update_settings(s.clone()).await {
-                Ok(updated) => {
-                    s = updated;
-                    store.settings.set(Some(s));
-                    status.set(Some("Ayarlar kaydedildi".into()));
-                    store.show_toast(false, "Ayarlar kaydedildi");
+            match api::update_settings(next).await {
+                Ok(server_settings) => {
+                    if save_gen.try_get_untracked() == Some(my_gen) {
+                        apply_theme(&server_settings.theme);
+                    }
                 }
                 Err(e) => {
-                    status.set(Some(e.clone()));
-                    store.show_toast(true, e);
+                    if save_gen.try_get_untracked() == Some(my_gen) {
+                        let _ = status.try_set(Some(e.clone()));
+                        store.show_toast(true, e);
+                    }
                 }
             }
         });
@@ -247,144 +267,151 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
         <div class="center-header">
             <strong>"Ayarlar"</strong>
             <div style="display:flex; gap:6px;">
-                <button class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::SettingsApp)>"Görünüm"</button>
-                <button class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::SettingsNotifications)>"Bildirimler"</button>
-                <button class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::SettingsPrivacy)>"Gizlilik"</button>
+                <button type="button" class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::SettingsApp)>"Görünüm"</button>
+                <button type="button" class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::SettingsNotifications)>"Bildirimler"</button>
+                <button type="button" class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::SettingsPrivacy)>"Gizlilik"</button>
             </div>
         </div>
         <div class="center-body">
             {move || status.get().map(|s| view! { <div class="success-banner">{s}</div> })}
 
-            {move || store.settings.get().map(|s| {
-                let s_dm = s.clone();
-                let s_gm = s.clone();
-                let s_fr = s.clone();
-                let s_mn = s.clone();
-                let s_on = s.clone();
-                let s_nf = s.clone();
-                let s_dk = s.clone();
-                let s_lt = s.clone();
-                match store.main_screen.get() {
-                    MainScreen::SettingsNotifications => view! {
-                        <div class="card">
-                            <h3 style="margin-bottom:12px;">"Bildirim Tercihleri"</h3>
-                            <label class="list-row">
-                                <span>"Direkt Mesajlar"</span>
-                                <input type="checkbox" prop:checked=s.notify_direct_messages on:change=move |ev| {
-                                    let mut next = s_dm.clone();
-                                    next.notify_direct_messages = event_target_checked(&ev);
-                                    save_settings(next);
+            {move || has_settings.get().then(|| match store.main_screen.get_untracked() {
+                MainScreen::SettingsNotifications => view! {
+                    <div class="card">
+                        <h3 style="margin-bottom:12px;">"Bildirim Tercihleri"</h3>
+                        <label class="list-row">
+                            <span>"Direkt Mesajlar"</span>
+                            <input type="checkbox"
+                                prop:checked=move || store.settings.get().map(|s| s.notify_direct_messages).unwrap_or(false)
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    apply_setting(Box::new(move |s| s.notify_direct_messages = checked));
                                 } />
-                            </label>
-                            <label class="list-row">
-                                <span>"Grup Mesajları"</span>
-                                <input type="checkbox" prop:checked=s.notify_group_messages on:change=move |ev| {
-                                    let mut next = s_gm.clone();
-                                    next.notify_group_messages = event_target_checked(&ev);
-                                    save_settings(next);
+                        </label>
+                        <label class="list-row">
+                            <span>"Grup Mesajları"</span>
+                            <input type="checkbox"
+                                prop:checked=move || store.settings.get().map(|s| s.notify_group_messages).unwrap_or(false)
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    apply_setting(Box::new(move |s| s.notify_group_messages = checked));
                                 } />
-                            </label>
-                            <label class="list-row">
-                                <span>"Arkadaşlık İstekleri"</span>
-                                <input type="checkbox" prop:checked=s.notify_friend_requests on:change=move |ev| {
-                                    let mut next = s_fr.clone();
-                                    next.notify_friend_requests = event_target_checked(&ev);
-                                    save_settings(next);
+                        </label>
+                        <label class="list-row">
+                            <span>"Arkadaşlık İstekleri"</span>
+                            <input type="checkbox"
+                                prop:checked=move || store.settings.get().map(|s| s.notify_friend_requests).unwrap_or(false)
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    apply_setting(Box::new(move |s| s.notify_friend_requests = checked));
                                 } />
-                            </label>
-                            <label class="list-row">
-                                <span>"Bahsetmeler (@etiket)"</span>
-                                <input type="checkbox" prop:checked=s.notify_mentions on:change=move |ev| {
-                                    let mut next = s_mn.clone();
-                                    next.notify_mentions = event_target_checked(&ev);
-                                    save_settings(next);
+                        </label>
+                        <label class="list-row">
+                            <span>"Bahsetmeler (@etiket)"</span>
+                            <input type="checkbox"
+                                prop:checked=move || store.settings.get().map(|s| s.notify_mentions).unwrap_or(false)
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    apply_setting(Box::new(move |s| s.notify_mentions = checked));
                                 } />
-                            </label>
-                        </div>
-                    }.into_any(),
-                    MainScreen::SettingsPrivacy => view! {
-                        <div class="card">
-                            <h3 style="margin-bottom:12px;">"Gizlilik ve Güvenlik"</h3>
-                            <label class="list-row">
-                                <span>"Çevrimiçi Durumunu Göster"</span>
-                                <input type="checkbox" prop:checked=s.show_online_status on:change=move |ev| {
-                                    let mut next = s_on.clone();
-                                    next.show_online_status = event_target_checked(&ev);
-                                    save_settings(next);
+                        </label>
+                    </div>
+                }.into_any(),
+                MainScreen::SettingsPrivacy => view! {
+                    <div class="card">
+                        <h3 style="margin-bottom:12px;">"Gizlilik ve Güvenlik"</h3>
+                        <label class="list-row">
+                            <span>"Çevrimiçi Durumunu Göster"</span>
+                            <input type="checkbox"
+                                prop:checked=move || store.settings.get().map(|s| s.show_online_status).unwrap_or(false)
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    apply_setting(Box::new(move |s| s.show_online_status = checked));
                                 } />
-                            </label>
-                            <label class="list-row">
-                                <span>"Arkadaş Olmayanlardan DM'e İzin Ver"</span>
-                                <input type="checkbox" prop:checked=s.allow_dm_from_non_friends on:change=move |ev| {
-                                    let mut next = s_nf.clone();
-                                    next.allow_dm_from_non_friends = event_target_checked(&ev);
-                                    save_settings(next);
+                        </label>
+                        <label class="list-row">
+                            <span>"Arkadaş Olmayanlardan DM'e İzin Ver"</span>
+                            <input type="checkbox"
+                                prop:checked=move || store.settings.get().map(|s| s.allow_dm_from_non_friends).unwrap_or(false)
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    apply_setting(Box::new(move |s| s.allow_dm_from_non_friends = checked));
                                 } />
-                            </label>
-                        </div>
-                    }.into_any(),
-                    _ => view! {
-                        <div class="card">
-                            <h3 style="margin-bottom:12px;">"Uygulama ve Durum"</h3>
-                            <div class="form-field">
-                                <label class="form-label">"Tema"</label>
-                                <div style="display:flex; gap:8px;">
-                                    <button class="btn btn-surface btn-sm" on:click=move |_| {
-                                        let mut next = s_dk.clone();
-                                        next.theme = "dark".into();
-                                        save_settings(next);
-                                    }>"Karanlık Mod"</button>
-                                    <button class="btn btn-surface btn-sm" on:click=move |_| {
-                                        let mut next = s_lt.clone();
-                                        next.theme = "light".into();
-                                        save_settings(next);
-                                    }>"Aydınlık Mod"</button>
-                                </div>
+                        </label>
+                    </div>
+                }.into_any(),
+                _ => view! {
+                    <div class="card">
+                        <h3 style="margin-bottom:12px;">"Uygulama ve Durum"</h3>
+                        <div class="form-field">
+                            <label class="form-label">"Tema"</label>
+                            <div style="display:flex; gap:8px;">
+                                <button
+                                    type="button"
+                                    class=move || if store.settings.get().map(|s| s.theme == "dark").unwrap_or(true) { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                                    on:click=move |_| {
+                                        apply_setting(Box::new(|s| s.theme = "dark".into()));
+                                    }
+                                >"Karanlık Mod"</button>
+                                <button
+                                    type="button"
+                                    class=move || if store.settings.get().map(|s| s.theme == "light").unwrap_or(false) { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                                    on:click=move |_| {
+                                        apply_setting(Box::new(|s| s.theme = "light".into()));
+                                    }
+                                >"Aydınlık Mod"</button>
                             </div>
-                            <div class="form-field">
-                                <label class="form-label">"Çevrimiçi Durumu"</label>
-                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                    {[(PresenceStatus::Online, "Çevrimiçi"), (PresenceStatus::Idle, "Boşta"), (PresenceStatus::Dnd, "Rahatsız Etmeyin"), (PresenceStatus::Invisible, "Görünmez")].into_iter().map(|(st, label)| {
-                                        let is_cur = move || store.current_user.get().map(|u| u.status == st).unwrap_or(false);
-                                        view! {
-                                            <button
-                                                class=move || if is_cur() { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
-                                                on:click=move |_| {
-                                                    let cs = custom_status.get();
-                                                    // Optimistic 0ms status update
-                                                    store.current_user.update(|u| {
-                                                        if let Some(user) = u {
-                                                            user.status = st;
-                                                            user.custom_status = cs.clone();
+                        </div>
+                        <div class="form-field">
+                            <label class="form-label">"Çevrimiçi Durumu"</label>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                {[(PresenceStatus::Online, "Çevrimiçi"), (PresenceStatus::Idle, "Boşta"), (PresenceStatus::Dnd, "Rahatsız Etmeyin"), (PresenceStatus::Invisible, "Görünmez")].into_iter().map(|(st, label)| {
+                                    let is_cur = move || store.current_user.get().map(|u| u.status == st).unwrap_or(false);
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class=move || if is_cur() { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                                            on:click=move |_| {
+                                                let cs = custom_status.try_get_untracked().unwrap_or_default();
+                                                let my_gen = presence_gen.try_get_untracked().unwrap_or(0).wrapping_add(1);
+                                                let _ = presence_gen.try_set(my_gen);
+                                                store.current_user.update(|u| {
+                                                    if let Some(user) = u {
+                                                        user.status = st;
+                                                        user.custom_status = cs.clone();
+                                                    }
+                                                });
+                                                let _ = status.try_set(Some(format!("Durum güncellendi: {label}")));
+                                                store.show_toast(false, format!("Durum güncellendi: {label}"));
+                                                spawn_local(async move {
+                                                    if let Err(e) = api::update_presence(UpdatePresenceRequest {
+                                                        status: st,
+                                                        custom_status: Some(cs),
+                                                    }).await {
+                                                        if presence_gen.try_get_untracked() == Some(my_gen) {
+                                                            store.show_toast(true, e);
                                                         }
-                                                    });
-                                                    status.set(Some(format!("Durum güncellendi: {label}")));
-                                                    spawn_local(async move {
-                                                        let _ = api::update_presence(UpdatePresenceRequest {
-                                                            status: st,
-                                                            custom_status: Some(cs),
-                                                        }).await;
-                                                    });
-                                                }
-                                            >{label}</button>
-                                        }
-                                    }).collect_view()}
-                                </div>
+                                                    }
+                                                });
+                                            }
+                                        >{label}</button>
+                                    }
+                                }).collect_view()}
                             </div>
-                            <div class="form-field">
-                                <label class="form-label">"Özel Durum Mesajı"</label>
-                                <input class="input" placeholder="Aklından ne geçiyor?" prop:value=move || custom_status.get()
-                                    on:input=move |ev| custom_status.set(event_target_value(&ev)) />
-                            </div>
-                            <button class="btn btn-danger btn-sm" on:click=move |_| {
-                                spawn_local(async move {
-                                    let _ = api::logout().await;
-                                    store.current_user.set(None);
-                                });
-                            }>"Çıkış Yap"</button>
                         </div>
-                    }.into_any(),
-                }
+                        <div class="form-field">
+                            <label class="form-label">"Özel Durum Mesajı"</label>
+                            <input class="input" placeholder="Aklından ne geçiyor?" prop:value=move || custom_status.get()
+                                on:input=move |ev| custom_status.set(event_target_value(&ev)) />
+                        </div>
+                        <button type="button" class="btn btn-danger btn-sm" on:click=move |_| {
+                            spawn_local(async move {
+                                let _ = api::logout().await;
+                                store.current_user.set(None);
+                            });
+                        }>"Çıkış Yap"</button>
+                    </div>
+                }.into_any(),
             })}
         </div>
     }

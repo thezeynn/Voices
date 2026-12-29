@@ -82,25 +82,6 @@ pub fn GroupCreateView(store: AppStore) -> impl IntoView {
                     <textarea class="textarea" rows="3" prop:value=move || description.get()
                         on:input=move |ev| description.set(event_target_value(&ev))></textarea>
                 </div>
-                <div class="form-field">
-                    <label class="form-label">"Arkadaşları Davet Et"</label>
-                    {move || store.friends.get().friends.into_iter().map(|f| {
-                        let fid = f.id;
-                        let checked = move || selected.get().contains(&fid);
-                        view! {
-                            <label style="display:flex; align-items:center; gap:8px; padding:4px 0;">
-                                <input type="checkbox" prop:checked=checked on:change=move |_| {
-                                    selected.update(|set| {
-                                        if !set.remove(&fid) {
-                                            set.insert(fid);
-                                        }
-                                    });
-                                } />
-                                <span>{format!("{} (@{})", f.display_name, f.username)}</span>
-                            </label>
-                        }
-                    }).collect_view()}
-                </div>
                 <button class="btn btn-primary" type="submit" disabled=move || submitting.get()>
                     {move || if submitting.get() { "Oluşturuluyor..." } else { "Grup Oluştur" }}
                 </button>
@@ -364,6 +345,14 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
 }
 
 pub fn join_dm_call(store: AppStore, conversation_id: Uuid) {
+    start_dm_call_inner(store, conversation_id, false);
+}
+
+pub fn accept_dm_call(store: AppStore, conversation_id: Uuid) {
+    start_dm_call_inner(store, conversation_id, true);
+}
+
+fn start_dm_call_inner(store: AppStore, conversation_id: Uuid, is_accept: bool) {
     if store.active_dm_call.get_untracked() == Some(conversation_id) {
         return;
     }
@@ -371,43 +360,78 @@ pub fn join_dm_call(store: AppStore, conversation_id: Uuid) {
         leave_voice_channel(store, vc_id);
     }
     store.incoming_call.set(None);
-    store.voice_status.set("Aranıyor...".into());
+    store.active_dm_call.set(Some(conversation_id));
+    store.pending_dm_call.set(None);
+    store
+        .voice_status
+        .set(if is_accept { "Bağlanıyor..." } else { "Çalıyor..." }.into());
+
     spawn_local(async move {
         match api::join_dm_call(conversation_id).await {
             Ok(res) => {
-                store.active_dm_call.set(Some(conversation_id));
-                let cb = Closure::<dyn FnMut(bool)>::new(move |_speaking: bool| {});
-                let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
-                cb.forget();
-                match voice_bridge::join(
-                    &res.livekit_url,
-                    &res.token,
-                    &res.stun_url,
-                    &res.turn_url,
-                    &res.turn_username,
-                    &res.turn_password,
-                    &cb_fn,
-                )
-                .await
-                {
-                    Ok(_) => store.voice_status.set("Aramada".into()),
-                    Err(_) => store.voice_status.set("Bağlantı Hatası".into()),
+                if store.active_dm_call.get_untracked() != Some(conversation_id) {
+                    return;
+                }
+                if is_accept {
+                    connect_dm_livekit(store, res);
+                } else {
+                    store.pending_dm_call.set(Some(res));
+                    spawn_local(async move {
+                        gloo_timers::future::TimeoutFuture::new(30_000).await;
+                        if store.active_dm_call.get_untracked() == Some(conversation_id)
+                            && store.pending_dm_call.get_untracked().is_some()
+                        {
+                            store.show_toast(false, "Arama yanıtlanmadı.");
+                            leave_dm_call(store, conversation_id);
+                        }
+                    });
                 }
             }
-            Err(_) => store.voice_status.set("Bağlı değil".into()),
+            Err(_) => {
+                store.active_dm_call.set(None);
+                store.pending_dm_call.set(None);
+                store.voice_status.set("Bağlı değil".into());
+            }
+        }
+    });
+}
+
+pub fn connect_dm_livekit(store: AppStore, res: voices_shared::JoinVoiceResponse) {
+    store.voice_status.set("Bağlanıyor...".into());
+    spawn_local(async move {
+        let cb = Closure::<dyn FnMut(bool)>::new(move |_speaking: bool| {});
+        let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        cb.forget();
+        match voice_bridge::join(
+            &res.livekit_url,
+            &res.token,
+            &res.stun_url,
+            &res.turn_url,
+            &res.turn_username,
+            &res.turn_password,
+            &cb_fn,
+        )
+        .await
+        {
+            Ok(_) => store.voice_status.set("Aramada".into()),
+            Err(_) => store.voice_status.set("Bağlantı Hatası".into()),
         }
     });
 }
 
 pub fn leave_dm_call(store: AppStore, conversation_id: Uuid) {
     store.active_dm_call.set(None);
+    store.pending_dm_call.set(None);
     store.voice_status.set("Bağlı değil".into());
     store.voice_muted.set(false);
     store.voice_deafened.set(false);
     spawn_local(async move {
-        let _ = voice_bridge::leave().await;
-        let _ = api::leave_dm_call(conversation_id).await;
+        let _ = futures_util::join!(voice_bridge::leave(), api::leave_dm_call(conversation_id));
     });
+}
+
+thread_local! {
+    static VOICE_JOIN_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn join_voice_channel(
@@ -418,15 +442,43 @@ pub fn join_voice_channel(
     if store.active_voice_channel.get_untracked() == Some(channel_id) {
         return;
     }
+    let my_gen = VOICE_JOIN_GEN.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    });
     if let Some(err_sig) = error_signal {
         err_sig.set(None);
     }
+    store.active_voice_channel.set(Some(channel_id));
     store.voice_status.set("Bağlanıyor...".into());
     store.right_sidebar_open.set(true);
+    if let Some(me) = store.current_user.get_untracked() {
+        let mut initial_parts = store
+            .voice_channel_participants
+            .get_untracked()
+            .get(&channel_id)
+            .cloned()
+            .unwrap_or_default();
+        if !initial_parts.iter().any(|x| x.user.id == me.id) {
+            initial_parts.push(voices_shared::VoiceParticipantDto {
+                user: me,
+                is_muted: store.voice_muted.get_untracked(),
+                is_deafened: store.voice_deafened.get_untracked(),
+                is_speaking: false,
+                joined_at: chrono::Utc::now(),
+            });
+        }
+        store.voice_participants.set(initial_parts);
+    }
     spawn_local(async move {
         match api::join_voice(channel_id).await {
             Ok(res) => {
-                store.active_voice_channel.set(Some(channel_id));
+                if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
+                    || store.active_voice_channel.get_untracked() != Some(channel_id)
+                {
+                    return;
+                }
                 store.voice_participants.set(res.participants);
 
                 let cb = Closure::<dyn FnMut(bool)>::new(move |speaking: bool| {
@@ -434,6 +486,13 @@ pub fn join_voice_channel(
                         store.voice_participants.update(|list| {
                             if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
                                 p.is_speaking = speaking;
+                            }
+                        });
+                        store.voice_channel_participants.update(|map| {
+                            if let Some(list) = map.get_mut(&channel_id) {
+                                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                    p.is_speaking = speaking;
+                                }
                             }
                         });
                     }
@@ -508,15 +567,22 @@ pub fn join_voice_channel(
 }
 
 pub fn leave_voice_channel(store: AppStore, channel_id: Uuid) {
+    VOICE_JOIN_GEN.with(|g| g.set(g.get().wrapping_add(1)));
     store.active_voice_channel.set(None);
     store.voice_participants.set(vec![]);
+    if let Some(me) = store.current_user.get_untracked() {
+        store.voice_channel_participants.update(|map| {
+            if let Some(list) = map.get_mut(&channel_id) {
+                list.retain(|x| x.user.id != me.id);
+            }
+        });
+    }
     store.voice_status.set("Bağlı değil".into());
     store.voice_muted.set(false);
     store.voice_deafened.set(false);
     store.right_sidebar_open.set(false);
     spawn_local(async move {
-        let _ = voice_bridge::leave().await;
-        let _ = api::leave_voice(channel_id).await;
+        let _ = futures_util::join!(voice_bridge::leave(), api::leave_voice(channel_id));
     });
 }
 
@@ -695,19 +761,28 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
     let toggle_deafen = move |_| {
         let next = !store.voice_deafened.get();
         store.voice_deafened.set(next);
+        voice_bridge::setDeafened(next);
+        if next && !store.voice_muted.get_untracked() {
+            store.voice_muted.set(true);
+            spawn_local(async move {
+                let _ = voice_bridge::setMuted(true).await;
+            });
+        }
         if let Some(me) = store.current_user.get_untracked() {
             store.voice_participants.update(|list| {
                 if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
                     p.is_deafened = next;
+                    if next {
+                        p.is_muted = true;
+                    }
                 }
             });
         }
-        voice_bridge::setDeafened(next);
         spawn_local(async move {
             let _ = api::update_voice_state(
                 channel_id,
                 UpdateVoiceStateRequest {
-                    is_muted: None,
+                    is_muted: if next { Some(true) } else { None },
                     is_deafened: Some(next),
                     is_speaking: None,
                 },
@@ -1131,7 +1206,7 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                                     let deaf_style = if deafened {
                                                         "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
                                                     } else {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--text-secondary);"
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
                                                     };
                                                     view! {
                                                         <>
