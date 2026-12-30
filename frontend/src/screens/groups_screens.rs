@@ -403,6 +403,10 @@ pub fn connect_dm_livekit(store: AppStore, res: voices_shared::JoinVoiceResponse
         let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
         cb.forget();
         match voice_bridge::join(
+            &res.provider,
+            &res.app_id,
+            &res.user_id,
+            &res.livekit_room,
             &res.livekit_url,
             &res.token,
             &res.stun_url,
@@ -513,6 +517,10 @@ pub fn join_voice_channel(
                 q_cb.forget();
 
                 match voice_bridge::join(
+                    &res.provider,
+                    &res.app_id,
+                    &res.user_id,
+                    &res.livekit_room,
                     &res.livekit_url,
                     &res.token,
                     &res.stun_url,

@@ -28,6 +28,10 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
     pub async fn join(
+        provider: &str,
+        app_id: &str,
+        user_id: &str,
+        room_name: &str,
         livekit_url: &str,
         token: &str,
         stun_url: &str,

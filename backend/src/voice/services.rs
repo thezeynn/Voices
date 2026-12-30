@@ -1,6 +1,4 @@
 use chrono::{DateTime, Utc};
-use jsonwebtoken::{encode, EncodingKey, Header};
-use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 use voices_shared::{JoinVoiceResponse, UpdateVoiceStateRequest, VoiceParticipantDto, WsEvent};
@@ -8,30 +6,9 @@ use voices_shared::{JoinVoiceResponse, UpdateVoiceStateRequest, VoiceParticipant
 use crate::error::{AppError, AppResult};
 use crate::groups::repositories as group_repo;
 use crate::users::repositories as user_repo;
+use crate::voice::providers;
+pub use crate::voice::providers::generate_livekit_token;
 use crate::AppState;
-
-#[derive(Debug, Serialize)]
-struct LiveKitVideoGrant {
-    #[serde(rename = "roomJoin")]
-    room_join: bool,
-    room: String,
-    #[serde(rename = "canPublish")]
-    can_publish: bool,
-    #[serde(rename = "canSubscribe")]
-    can_subscribe: bool,
-    #[serde(rename = "canPublishData")]
-    can_publish_data: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct LiveKitClaims {
-    iss: String,
-    sub: String,
-    name: String,
-    nbf: usize,
-    exp: usize,
-    video: LiveKitVideoGrant,
-}
 
 #[derive(Debug, FromRow)]
 struct VoiceRow {
@@ -40,37 +17,6 @@ struct VoiceRow {
     is_deafened: bool,
     is_speaking: bool,
     joined_at: DateTime<Utc>,
-}
-
-pub fn generate_livekit_token(
-    api_key: &str,
-    api_secret: &str,
-    user_id: Uuid,
-    display_name: &str,
-    room_name: &str,
-) -> AppResult<String> {
-    let now = Utc::now().timestamp() as usize;
-    let claims = LiveKitClaims {
-        iss: api_key.to_string(),
-        sub: user_id.to_string(),
-        name: display_name.to_string(),
-        nbf: now.saturating_sub(10),
-        exp: now + 3600 * 6,
-        video: LiveKitVideoGrant {
-            room_join: true,
-            room: room_name.to_string(),
-            can_publish: true,
-            can_subscribe: true,
-            can_publish_data: true,
-        },
-    };
-
-    encode(
-        &Header::default(),
-        &claims,
-        &EncodingKey::from_secret(api_secret.as_bytes()),
-    )
-    .map_err(|e| AppError::Internal(format!("Failed generating LiveKit token: {e}")))
 }
 
 async fn ensure_voice_channel(db: &PgPool, channel_id: Uuid, user_id: Uuid) -> AppResult<Uuid> {
@@ -140,13 +86,14 @@ pub async fn join_voice(
     .await?;
 
     let user = user_repo::get_user_summary(&state.db, user_id, false).await?;
-    let token = generate_livekit_token(
-        &state.config.livekit_api_key,
-        &state.config.livekit_api_secret,
+    let creds = providers::issue_voice_credentials(
+        &state.db,
+        &state.config,
         user_id,
         &user.display_name,
         &room_name,
-    )?;
+    )
+    .await?;
 
     let participant = VoiceParticipantDto {
         user,
@@ -168,9 +115,12 @@ pub async fn join_voice(
     let participants = fetch_active_participants(&state.db, channel_id).await?;
     Ok(JoinVoiceResponse {
         channel_id,
-        livekit_url: state.config.livekit_public_url.clone(),
+        provider: creds.provider.as_str().to_string(),
+        app_id: creds.app_id,
+        user_id: user_id.to_string(),
+        livekit_url: creds.url,
         livekit_room: room_name,
-        token,
+        token: creds.token,
         stun_url: state.config.stun_url.clone(),
         turn_url: state.config.turn_url.clone(),
         turn_username: state.config.turn_username.clone(),
@@ -303,13 +253,14 @@ pub async fn join_dm_call(
     let peer_id = get_dm_peer_id(&state.db, conversation_id, user_id).await?;
     let room_name = format!("voices-dm-{conversation_id}");
     let user = user_repo::get_user_summary(&state.db, user_id, false).await?;
-    let token = generate_livekit_token(
-        &state.config.livekit_api_key,
-        &state.config.livekit_api_secret,
+    let creds = providers::issue_voice_credentials(
+        &state.db,
+        &state.config,
         user_id,
         &user.display_name,
         &room_name,
-    )?;
+    )
+    .await?;
 
     if peer_id != user_id {
         let is_answering = state
@@ -339,9 +290,12 @@ pub async fn join_dm_call(
 
     Ok(JoinVoiceResponse {
         channel_id: conversation_id,
-        livekit_url: state.config.livekit_public_url.clone(),
+        provider: creds.provider.as_str().to_string(),
+        app_id: creds.app_id,
+        user_id: user_id.to_string(),
+        livekit_url: creds.url,
         livekit_room: room_name,
-        token,
+        token: creds.token,
         stun_url: state.config.stun_url.clone(),
         turn_url: state.config.turn_url.clone(),
         turn_username: state.config.turn_username.clone(),

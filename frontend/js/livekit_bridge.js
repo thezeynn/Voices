@@ -126,9 +126,12 @@ window.VoicesAudioFX = (function () {
     };
 })();
 
-// Real-time audio bridge for Voices
+// Real-time multi-provider audio bridge for Voices (LiveKit + Agora + Daily.co)
 window.VoicesVoice = (function () {
     let room = null;
+    let activeProvider = null;
+    let agoraSession = null;
+    let dailyCall = null;
     let joinGen = 0;
     let isMuted = false;
     let isDeafened = false;
@@ -141,6 +144,10 @@ window.VoicesVoice = (function () {
     let qualityCallback = null;
     let micTestState = null;
     let micProcessor = null;
+
+    function isVoiceConnected() {
+        return !!(room || agoraSession || dailyCall);
+    }
 
     function loadAudioPrefs() {
         try {
@@ -532,7 +539,7 @@ window.VoicesVoice = (function () {
         const prefs = loadAudioPrefs();
         prefs.inputDeviceId = deviceId || "";
         saveAudioPrefs(prefs);
-        if (room && room.localParticipant) {
+        if (activeProvider === "livekit" && room && room.localParticipant) {
             try {
                 await publishProcessedMic(prefs);
                 applyInstantMicMute(isMuted);
@@ -541,6 +548,30 @@ window.VoicesVoice = (function () {
                     await room.switchActiveDevice("audioinput", deviceId);
                 }
             }
+        } else if (activeProvider === "agora" && agoraSession) {
+            try {
+                const prevCb = micProcessor ? micProcessor.onSpeakingChange : null;
+                stopMicProcessor();
+                micProcessor = await createProcessedMic(prefs, {
+                    echoCancellation: true,
+                    onSpeakingChange: prevCb,
+                });
+                if (agoraSession.localTrack && typeof agoraSession.localTrack.replaceTrack === "function") {
+                    await agoraSession.localTrack.replaceTrack(micProcessor.track, true);
+                }
+                applyInstantMicMute(isMuted);
+            } catch (_) {}
+        } else if (activeProvider === "daily" && dailyCall) {
+            try {
+                const prevCb = micProcessor ? micProcessor.onSpeakingChange : null;
+                stopMicProcessor();
+                micProcessor = await createProcessedMic(prefs, {
+                    echoCancellation: true,
+                    onSpeakingChange: prevCb,
+                });
+                await dailyCall.setInputDevicesAsync({ audioSource: micProcessor.track });
+                applyInstantMicMute(isMuted);
+            } catch (_) {}
         }
     }
 
@@ -657,7 +688,7 @@ window.VoicesVoice = (function () {
     }
 
     window.addEventListener("keydown", (e) => {
-        if (!pttEnabled || !room || pttActiveDown) return;
+        if (!pttEnabled || !isVoiceConnected() || pttActiveDown) return;
         if (isTypingTarget(e.target)) return;
         if (e.code === pttKey) {
             e.preventDefault();
@@ -668,7 +699,7 @@ window.VoicesVoice = (function () {
     }, true);
 
     window.addEventListener("keyup", (e) => {
-        if (!pttEnabled || !room || !pttActiveDown) return;
+        if (!pttEnabled || !isVoiceConnected() || !pttActiveDown) return;
         if (e.code === pttKey) {
             e.preventDefault();
             pttActiveDown = false;
@@ -678,7 +709,7 @@ window.VoicesVoice = (function () {
     }, true);
 
     window.addEventListener("blur", () => {
-        if (pttEnabled && room && pttActiveDown) {
+        if (pttEnabled && isVoiceConnected() && pttActiveDown) {
             pttActiveDown = false;
             setMuted(true).catch(() => {});
             if (typeof pttCallback === "function") pttCallback(true);
@@ -785,17 +816,110 @@ window.VoicesVoice = (function () {
         applyVolumeToNode(userId, vol);
     }
 
-    async function join(livekitUrl, token, stunUrl, turnUrl, turnUser, turnPass, onSpeakingChange) {
+    function attachRemoteAudioTrack(uid, mediaStreamTrack, attachedEl) {
+        const prefs = loadAudioPrefs();
+        const vol = getUserVolume(uid);
+        const effective = Math.max(0, Math.min(4.0, vol * (prefs.masterVolume / 100)));
+        const el = attachedEl || document.createElement("audio");
+        if (!attachedEl && mediaStreamTrack) {
+            el.srcObject = new MediaStream([mediaStreamTrack]);
+        }
+        el.autoplay = true;
+        el.playsInline = true;
+        el.dataset.voicesAudio = "1";
+        if (uid) el.dataset.voicesUser = uid;
+
+        const entry = {
+            el,
+            mediaStreamTrack: mediaStreamTrack || null,
+            sourceNode: null,
+            gainNode: null,
+        };
+        if (uid) {
+            detachRemoteAudioTrack(uid);
+            participantAudioNodes.set(uid, entry);
+        }
+
+        const gain = ensureGainNode(entry);
+        if (gain) {
+            const ctx = getAudioCtx();
+            if (ctx) {
+                gain.gain.setValueAtTime(isDeafened ? 0 : effective, ctx.currentTime);
+            } else {
+                gain.gain.value = isDeafened ? 0 : effective;
+            }
+        } else {
+            el.muted = isDeafened;
+            el.volume = isDeafened ? 0 : Math.max(0, Math.min(1.0, effective));
+        }
+
+        document.body.appendChild(el);
+        applyOutputDeviceToElement(el, prefs.outputDeviceId);
+        if (typeof el.play === "function") {
+            el.play().catch(() => {});
+        }
+    }
+
+    function detachRemoteAudioTrack(uid) {
+        if (!uid) return;
+        const entry = participantAudioNodes.get(uid);
+        if (entry) {
+            try {
+                if (entry.sourceNode) entry.sourceNode.disconnect();
+                if (entry.gainNode) entry.gainNode.disconnect();
+                if (entry.el) {
+                    entry.el.srcObject = null;
+                    entry.el.remove();
+                }
+            } catch (_) {}
+            participantAudioNodes.delete(uid);
+        }
+        document.querySelectorAll(`audio[data-voices-audio][data-voices-user="${uid}"]`).forEach((el) => {
+            el.srcObject = null;
+            el.remove();
+        });
+    }
+
+    function cleanupMicHandle(proc) {
+        if (!proc) return;
+        try {
+            if (proc.timerId) clearInterval(proc.timerId);
+            if (proc.rawStream) proc.rawStream.getTracks().forEach((t) => t.stop());
+            if (proc.destStream) proc.destStream.getTracks().forEach((t) => t.stop());
+            if (proc.ctx) proc.ctx.close().catch(() => {});
+        } catch (_) {}
+    }
+
+    async function join(provider, appId, userId, roomName, livekitUrl, token, stunUrl, turnUrl, turnUser, turnPass, onSpeakingChange) {
         const myJoinGen = ++joinGen;
-        if (room) {
+        if (isVoiceConnected()) {
             await leave();
         }
         if (myJoinGen !== joinGen) {
             return false;
         }
+
+        const prefs = loadAudioPrefs();
+        pttEnabled = prefs.pttEnabled;
+        pttKey = prefs.pttKey;
+        if (pttEnabled) {
+            isMuted = true;
+        }
+
+        const normalized = String(provider || "livekit").trim().toLowerCase();
+        if (normalized === "agora") {
+            return await joinAgora(myJoinGen, appId, userId, roomName, token, prefs, onSpeakingChange);
+        }
+        if (normalized === "daily") {
+            return await joinDaily(myJoinGen, livekitUrl, token, prefs, onSpeakingChange);
+        }
+        return await joinLiveKit(myJoinGen, livekitUrl, token, stunUrl, turnUrl, turnUser, turnPass, prefs, onSpeakingChange);
+    }
+
+    async function joinLiveKit(myJoinGen, livekitUrl, token, stunUrl, turnUrl, turnUser, turnPass, prefs, onSpeakingChange) {
         const LivekitClient = window.LivekitClient;
         if (!LivekitClient) {
-            throw new Error("Ses motoru yüklenemedi");
+            throw new Error("LiveKit ses motoru yüklenemedi");
         }
 
         const iceServers = [];
@@ -808,13 +932,6 @@ window.VoicesVoice = (function () {
                 username: turnUser,
                 credential: turnPass,
             });
-        }
-
-        const prefs = loadAudioPrefs();
-        pttEnabled = prefs.pttEnabled;
-        pttKey = prefs.pttKey;
-        if (pttEnabled) {
-            isMuted = true;
         }
 
         const isHighQuality = prefs.audioQuality !== "speech";
@@ -842,61 +959,19 @@ window.VoicesVoice = (function () {
             rtcConfig: iceServers.length > 0 ? { iceServers } : undefined,
         });
 
+        activeProvider = "livekit";
         room = nextRoom;
         room.on(LivekitClient.RoomEvent.TrackSubscribed, (track, _publication, participant) => {
             if (track.kind === LivekitClient.Track.Kind.Audio) {
                 const uid = participant && participant.identity ? String(participant.identity) : "";
-                const vol = getUserVolume(uid);
-                const effective = Math.max(0, Math.min(4.0, vol * (loadAudioPrefs().masterVolume / 100)));
                 const el = track.attach();
-                el.autoplay = true;
-                el.playsInline = true;
-                el.dataset.voicesAudio = "1";
-                if (uid) el.dataset.voicesUser = uid;
-
-                const entry = {
-                    el,
-                    mediaStreamTrack: track.mediaStreamTrack || null,
-                    sourceNode: null,
-                    gainNode: null,
-                };
-                if (uid) {
-                    participantAudioNodes.set(uid, entry);
-                }
-
-                const gain = ensureGainNode(entry);
-                if (gain) {
-                    const ctx = getAudioCtx();
-                    if (ctx) {
-                        gain.gain.setValueAtTime(isDeafened ? 0 : effective, ctx.currentTime);
-                    } else {
-                        gain.gain.value = isDeafened ? 0 : effective;
-                    }
-                } else {
-                    el.muted = isDeafened;
-                    el.volume = isDeafened ? 0 : Math.max(0, Math.min(1.0, effective));
-                }
-
-                document.body.appendChild(el);
-                applyOutputDeviceToElement(el, prefs.outputDeviceId);
-                if (typeof el.play === "function") {
-                    el.play().catch(() => {});
-                }
+                attachRemoteAudioTrack(uid, track.mediaStreamTrack || null, el);
             }
         });
 
         room.on(LivekitClient.RoomEvent.TrackUnsubscribed, (track, _publication, participant) => {
             const uid = participant && participant.identity ? String(participant.identity) : "";
-            if (uid) {
-                const entry = participantAudioNodes.get(uid);
-                if (entry) {
-                    try {
-                        if (entry.sourceNode) entry.sourceNode.disconnect();
-                        if (entry.gainNode) entry.gainNode.disconnect();
-                    } catch (_) {}
-                }
-                participantAudioNodes.delete(uid);
-            }
+            if (uid) detachRemoteAudioTrack(uid);
             track.detach().forEach((el) => el.remove());
         });
 
@@ -938,13 +1013,7 @@ window.VoicesVoice = (function () {
 
         if (myJoinGen !== joinGen || room !== nextRoom) {
             try { await nextRoom.disconnect(); } catch (_) {}
-            if (preMic) {
-                try {
-                    if (preMic.timerId) clearInterval(preMic.timerId);
-                    if (preMic.rawStream) preMic.rawStream.getTracks().forEach((t) => t.stop());
-                    if (preMic.ctx) preMic.ctx.close().catch(() => {});
-                } catch (_) {}
-            }
+            cleanupMicHandle(preMic);
             return false;
         }
 
@@ -964,6 +1033,178 @@ window.VoicesVoice = (function () {
             await room.localParticipant.setMicrophoneEnabled(true);
             startLocalSpeakingMeter(onSpeakingChange);
         }
+        applyInstantMicMute(isMuted);
+        if (window.VoicesAudioFX) window.VoicesAudioFX.playJoin();
+        return true;
+    }
+
+    async function joinAgora(myJoinGen, appId, userId, roomName, token, prefs, onSpeakingChange) {
+        const AgoraRTC = window.AgoraRTC;
+        if (!AgoraRTC) {
+            throw new Error("Agora ses motoru yüklenemedi");
+        }
+        if (!appId) {
+            throw new Error("Agora App ID yapılandırılmamış");
+        }
+        if (typeof AgoraRTC.setLogLevel === "function") {
+            AgoraRTC.setLogLevel(3);
+        }
+
+        const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
+        const session = { client, localTrack: null };
+        activeProvider = "agora";
+        agoraSession = session;
+
+        client.on("user-published", async (user, mediaType) => {
+            if (mediaType === "audio") {
+                try {
+                    await client.subscribe(user, "audio");
+                    const track = user.audioTrack && typeof user.audioTrack.getMediaStreamTrack === "function"
+                        ? user.audioTrack.getMediaStreamTrack()
+                        : null;
+                    if (track) {
+                        attachRemoteAudioTrack(String(user.uid), track, null);
+                    } else if (user.audioTrack && typeof user.audioTrack.play === "function") {
+                        user.audioTrack.play();
+                    }
+                } catch (_) {}
+            }
+        });
+
+        client.on("user-unpublished", (user, mediaType) => {
+            if (mediaType === "audio") {
+                detachRemoteAudioTrack(String(user.uid));
+            }
+        });
+
+        client.on("user-left", (user) => {
+            detachRemoteAudioTrack(String(user.uid));
+        });
+
+        client.on("network-quality", (stats) => {
+            if (typeof qualityCallback === "function" && stats) {
+                const q = stats.uplinkNetworkQuality;
+                const label =
+                    q === 1 || q === 2 ? "Mükemmel" :
+                    q === 3 ? "İyi" :
+                    q >= 4 ? "Zayıf" : "Bilinmiyor";
+                qualityCallback(label);
+            }
+        });
+
+        const preMicPromise = createProcessedMic(prefs, {
+            echoCancellation: true,
+            onSpeakingChange,
+        }).catch(() => null);
+
+        const [, preMic] = await Promise.all([
+            client.join(appId, roomName, token || null, userId || null),
+            preMicPromise,
+        ]);
+
+        if (myJoinGen !== joinGen || agoraSession !== session) {
+            try { await client.leave(); } catch (_) {}
+            cleanupMicHandle(preMic);
+            return false;
+        }
+
+        if (preMic && preMic.track) {
+            micProcessor = preMic;
+            session.localTrack = AgoraRTC.createCustomAudioTrack({
+                mediaStreamTrack: preMic.track,
+                encoderConfig: prefs.audioQuality === "speech" ? "speech_low_quality" : "high_quality_stereo",
+            });
+        } else {
+            session.localTrack = await AgoraRTC.createMicrophoneAudioTrack({
+                microphoneId: prefs.inputDeviceId || undefined,
+                AEC: true,
+                ANS: prefs.noiseSuppression,
+                AGC: false,
+            });
+        }
+
+        await client.publish([session.localTrack]);
+        applyInstantMicMute(isMuted);
+        if (window.VoicesAudioFX) window.VoicesAudioFX.playJoin();
+        return true;
+    }
+
+    async function joinDaily(myJoinGen, roomUrl, token, prefs, onSpeakingChange) {
+        const Daily = window.Daily || window.DailyIframe;
+        if (!Daily || typeof Daily.createCallObject !== "function") {
+            throw new Error("Daily ses motoru yüklenemedi");
+        }
+        if (!roomUrl) {
+            throw new Error("Daily oda URL'si yapılandırılmamış");
+        }
+
+        const preMic = await createProcessedMic(prefs, {
+            echoCancellation: true,
+            onSpeakingChange,
+        }).catch(() => null);
+
+        if (myJoinGen !== joinGen) {
+            cleanupMicHandle(preMic);
+            return false;
+        }
+
+        const callObject = Daily.createCallObject({
+            audioSource: preMic && preMic.track ? preMic.track : true,
+            videoSource: false,
+        });
+        activeProvider = "daily";
+        dailyCall = callObject;
+        if (preMic) {
+            micProcessor = preMic;
+        }
+
+        callObject.on("track-started", (ev) => {
+            if (ev && ev.track && ev.track.kind === "audio" && ev.participant && !ev.participant.local) {
+                const uid = String(ev.participant.user_id || ev.participant.session_id || "");
+                attachRemoteAudioTrack(uid, ev.track, null);
+            }
+        });
+
+        callObject.on("track-stopped", (ev) => {
+            if (ev && ev.track && ev.track.kind === "audio" && ev.participant && !ev.participant.local) {
+                const uid = String(ev.participant.user_id || ev.participant.session_id || "");
+                detachRemoteAudioTrack(uid);
+            }
+        });
+
+        callObject.on("participant-left", (ev) => {
+            if (ev && ev.participant) {
+                const uid = String(ev.participant.user_id || ev.participant.session_id || "");
+                detachRemoteAudioTrack(uid);
+            }
+        });
+
+        callObject.on("network-quality-change", (ev) => {
+            if (typeof qualityCallback === "function" && ev) {
+                const t = ev.threshold;
+                const label =
+                    t === "good" ? "Mükemmel" :
+                    t === "low" ? "İyi" :
+                    t === "very-low" ? "Zayıf" : "Bilinmiyor";
+                qualityCallback(label);
+            }
+        });
+
+        await callObject.join({
+            url: roomUrl,
+            token: token || undefined,
+            audioSource: preMic && preMic.track ? preMic.track : true,
+            videoSource: false,
+            startVideoOff: true,
+        });
+
+        if (myJoinGen !== joinGen || dailyCall !== callObject) {
+            try { await callObject.leave(); } catch (_) {}
+            try { await callObject.destroy(); } catch (_) {}
+            cleanupMicHandle(preMic);
+            return false;
+        }
+
         applyInstantMicMute(isMuted);
         if (window.VoicesAudioFX) window.VoicesAudioFX.playJoin();
         return true;
@@ -1074,33 +1315,78 @@ window.VoicesVoice = (function () {
     }
 
     function applyInstantMicMute(muted) {
-        if (!room || !room.localParticipant) return false;
         let applied = false;
-        const pubs = room.localParticipant.audioTrackPublications;
-        if (pubs && typeof pubs.forEach === "function") {
-            pubs.forEach((pub) => {
-                if (pub && pub.track && pub.track.mediaStreamTrack) {
-                    pub.track.mediaStreamTrack.enabled = !muted;
-                    applied = true;
-                }
-            });
+        if (micProcessor && micProcessor.track) {
+            micProcessor.track.enabled = !muted;
+            applied = true;
+        }
+        if (activeProvider === "livekit" && room && room.localParticipant) {
+            const pubs = room.localParticipant.audioTrackPublications;
+            if (pubs && typeof pubs.forEach === "function") {
+                pubs.forEach((pub) => {
+                    if (pub && pub.track && pub.track.mediaStreamTrack) {
+                        pub.track.mediaStreamTrack.enabled = !muted;
+                        applied = true;
+                    }
+                });
+            }
+        } else if (activeProvider === "agora" && agoraSession && agoraSession.localTrack) {
+            if (typeof agoraSession.localTrack.setEnabled === "function") {
+                agoraSession.localTrack.setEnabled(!muted).catch(() => {});
+            }
+            applied = true;
+        } else if (activeProvider === "daily" && dailyCall) {
+            if (typeof dailyCall.setLocalAudio === "function") {
+                dailyCall.setLocalAudio(!muted);
+            }
+            applied = true;
         }
         return applied;
     }
 
     async function leave() {
         joinGen++;
-        const hadRoom = !!room;
+        const hadConnection = isVoiceConnected();
         const activeRoom = room;
+        const activeAgora = agoraSession;
+        const activeDaily = dailyCall;
         room = null;
-        if (hadRoom && window.VoicesAudioFX) window.VoicesAudioFX.playLeave();
+        agoraSession = null;
+        dailyCall = null;
+        activeProvider = null;
+
+        if (hadConnection && window.VoicesAudioFX) window.VoicesAudioFX.playLeave();
         stopLocalSpeakingMeter();
         stopMicProcessor();
+        participantAudioNodes.forEach((entry) => {
+            try {
+                if (entry.sourceNode) entry.sourceNode.disconnect();
+                if (entry.gainNode) entry.gainNode.disconnect();
+            } catch (_) {}
+        });
         participantAudioNodes.clear();
-        document.querySelectorAll("audio[data-voices-audio]").forEach((el) => el.remove());
+        document.querySelectorAll("audio[data-voices-audio]").forEach((el) => {
+            el.srcObject = null;
+            el.remove();
+        });
         if (activeRoom) {
             try {
                 await activeRoom.disconnect();
+            } catch (_) {}
+        }
+        if (activeAgora) {
+            try {
+                if (activeAgora.localTrack) {
+                    activeAgora.localTrack.stop();
+                    activeAgora.localTrack.close();
+                }
+                await activeAgora.client.leave();
+            } catch (_) {}
+        }
+        if (activeDaily) {
+            try {
+                await activeDaily.leave();
+                await activeDaily.destroy();
             } catch (_) {}
         }
     }
@@ -1112,8 +1398,8 @@ window.VoicesVoice = (function () {
             else window.VoicesAudioFX.playUnmute();
         }
         isMuted = next;
-        if (room && room.localParticipant) {
-            if (!applyInstantMicMute(isMuted)) {
+        if (!applyInstantMicMute(isMuted)) {
+            if (room && room.localParticipant) {
                 await room.localParticipant.setMicrophoneEnabled(!isMuted);
             }
         }

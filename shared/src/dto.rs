@@ -338,6 +338,9 @@ pub struct VoiceParticipantDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoinVoiceResponse {
     pub channel_id: Uuid,
+    pub provider: String,
+    pub app_id: String,
+    pub user_id: String,
     pub livekit_url: String,
     pub livekit_room: String,
     pub token: String,
