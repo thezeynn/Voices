@@ -36,7 +36,64 @@ pub fn format_local_date(dt: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-fn render_message_content(content: &str) -> impl IntoView {
+fn push_text_with_mentions(text: &str, my_username: Option<&str>, parts: &mut Vec<AnyView>) {
+    let bytes = text.as_bytes();
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            let after = &text[i + 1..];
+            let len = after
+                .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.')
+                .unwrap_or(after.len());
+            let raw_name = &after[..len];
+            let clean = raw_name.trim_end_matches('.');
+            if !clean.is_empty() {
+                if i > last {
+                    parts.push(view! { <span>{text[last..i].to_string()}</span> }.into_any());
+                }
+                let is_me = my_username
+                    .map(|u| u.eq_ignore_ascii_case(clean))
+                    .unwrap_or(false);
+                let cls = if is_me { "mention-tag mine" } else { "mention-tag" };
+                let label = format!("@{clean}");
+                parts.push(view! { <span class=cls>{label}</span> }.into_any());
+                i += 1 + clean.len();
+                last = i;
+                continue;
+            }
+        }
+        i += text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    if last < text.len() {
+        parts.push(view! { <span>{text[last..].to_string()}</span> }.into_any());
+    }
+}
+
+fn message_mentions_user(content: &str, username: &str) -> bool {
+    content.split_whitespace().any(|word| {
+        if let Some(m) = word.strip_prefix('@') {
+            let clean = m.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.');
+            !clean.is_empty() && clean.eq_ignore_ascii_case(username)
+        } else {
+            false
+        }
+    })
+}
+
+fn extract_active_mention(text: &str) -> Option<(usize, String)> {
+    let at_pos = text.rfind('@')?;
+    if at_pos > 0 && !text[..at_pos].chars().last().map(|c| c.is_whitespace()).unwrap_or(true) {
+        return None;
+    }
+    let query = &text[at_pos + 1..];
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((at_pos, query.to_string()))
+}
+
+fn render_message_content(content: &str, my_username: Option<&str>) -> impl IntoView {
     let mut parts: Vec<AnyView> = Vec::new();
     let mut rest = content;
 
@@ -52,12 +109,12 @@ fn render_message_content(content: &str) -> impl IntoView {
 
         match earliest {
             None => {
-                parts.push(view! { <span>{rest.to_string()}</span> }.into_any());
+                push_text_with_mentions(rest, my_username, &mut parts);
                 break;
             }
             Some(idx) => {
                 if idx > 0 {
-                    parts.push(view! { <span>{rest[..idx].to_string()}</span> }.into_any());
+                    push_text_with_mentions(&rest[..idx], my_username, &mut parts);
                 }
                 let after = &rest[idx..];
                 let end = after.find(char::is_whitespace).unwrap_or(after.len());
@@ -118,7 +175,55 @@ pub fn ChatView(
     let lightbox_url = RwSignal::new(Option::<(String, String)>::None);
     let file_input_ref = NodeRef::<leptos::html::Input>::new();
     let body_ref = NodeRef::<leptos::html::Div>::new();
+    let composer_input_ref = NodeRef::<leptos::html::Input>::new();
     let last_typing_ms = RwSignal::new(0.0_f64);
+    let just_sent_ids = RwSignal::new(Vec::<Uuid>::new());
+    let send_anim = RwSignal::new(false);
+    let mention_idx = RwSignal::new(0usize);
+
+    let mention_candidates = move || -> Vec<(usize, String, voices_shared::UserSummary)> {
+        let text = draft.get();
+        let Some((at_pos, query)) = extract_active_mention(&text) else {
+            return vec![];
+        };
+        let q = query.to_ascii_lowercase();
+        let me_id = store.current_user.get_untracked().map(|u| u.id);
+        let mut users: Vec<voices_shared::UserSummary> = if channel_id.is_some() {
+            store
+                .active_group
+                .get()
+                .map(|g| g.members.into_iter().map(|m| m.user).collect())
+                .unwrap_or_default()
+        } else if let Some(cid) = conversation_id {
+            store
+                .conversations
+                .get()
+                .into_iter()
+                .find(|c| c.id == cid)
+                .map(|c| vec![c.peer])
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
+        users.retain(|u| Some(u.id) != me_id);
+        users.retain(|u| {
+            q.is_empty()
+                || u.username.to_ascii_lowercase().contains(&q)
+                || u.display_name.to_ascii_lowercase().contains(&q)
+        });
+        users.truncate(6);
+        users.into_iter().map(|u| (at_pos, query.clone(), u)).collect()
+    };
+
+    let apply_mention = move |at_pos: usize, username: String| {
+        let current = draft.get_untracked();
+        let prefix = if at_pos <= current.len() { &current[..at_pos] } else { "" };
+        draft.set(format!("{prefix}@{username} "));
+        mention_idx.set(0);
+        if let Some(el) = composer_input_ref.get_untracked() {
+            let _ = el.focus();
+        }
+    };
 
     Effect::new(move |_| {
         let msgs = store.messages.get();
@@ -147,9 +252,20 @@ pub fn ChatView(
         pending_attachments.set(vec![]);
         reply_to.set(None);
         error.set(None);
+        mention_idx.set(0);
+        send_anim.set(true);
+        spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(360).await;
+            let _ = send_anim.try_set(false);
+        });
 
         // Optimistic 0ms UI append
         let temp_id = Uuid::new_v4();
+        just_sent_ids.update(|ids| ids.push(temp_id));
+        spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(600).await;
+            let _ = just_sent_ids.try_update(|ids| ids.retain(|id| *id != temp_id));
+        });
         let cache_key = conversation_id.or(channel_id);
         if let Some(me) = store.current_user.get_untracked() {
             let optimistic = voices_shared::MessageDto {
@@ -181,9 +297,19 @@ pub fn ChatView(
             } else {
                 Err("Aktif sohbet yok".into())
             };
-            match res {
+                            match res {
                 Ok(msg) => {
                     api::adjust_clock_offset(msg.created_at);
+                    let real_id = msg.id;
+                    let _ = just_sent_ids.try_update(|ids| {
+                        if ids.contains(&temp_id) && !ids.contains(&real_id) {
+                            ids.push(real_id);
+                        }
+                    });
+                    spawn_local(async move {
+                        gloo_timers::future::TimeoutFuture::new(600).await;
+                        let _ = just_sent_ids.try_update(|ids| ids.retain(|id| *id != real_id));
+                    });
                     store.messages.update(|list| {
                         if list.iter().any(|m| m.id == msg.id) {
                             list.retain(|m| m.id != temp_id);
@@ -269,8 +395,11 @@ pub fn ChatView(
             <div style="display:flex; align-items:center; gap:6px;">
                 {conversation_id.map(|cid| view! {
                     <button
-                        class=move || if store.active_dm_call.get() == Some(cid) { "btn btn-danger btn-sm" } else { "btn btn-primary btn-sm" }
-                        title="Sesli Arama"
+                        type="button"
+                        class=move || if store.active_dm_call.get() == Some(cid) { "icon-btn danger" } else { "icon-btn ghost" }
+                        style=move || if store.active_dm_call.get() == Some(cid) { "" } else { "color:var(--accent);" }
+                        title=move || if store.active_dm_call.get() == Some(cid) { "Aramayı Bitir" } else { "Sesli Ara" }
+                        aria-label="Sesli Arama"
                         on:click=move |_| {
                             if store.active_dm_call.get_untracked() == Some(cid) {
                                 leave_dm_call(store, cid);
@@ -279,7 +408,9 @@ pub fn ChatView(
                             }
                         }
                     >
-                        {move || if store.active_dm_call.get() == Some(cid) { "Aramayı Bitir" } else { "Sesli Ara" }}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
+                        </svg>
                     </button>
                 })}
                 <button
@@ -365,6 +496,19 @@ pub fn ChatView(
                                 let time_str = format_local_hhmm(msg.created_at);
                                 let is_deleted = msg.deleted_at.is_some();
                                 let orig_content = msg.content.clone();
+                                let my_username = store.current_user.get_untracked().map(|u| u.username);
+                                let is_mentioned = !is_deleted
+                                    && my_username
+                                        .as_deref()
+                                        .map(|un| message_mentions_user(&orig_content, un))
+                                        .unwrap_or(false);
+                                let is_just_sent = just_sent_ids.get_untracked().contains(&msg_id);
+                                let row_class = match (is_just_sent, is_mentioned) {
+                                    (true, true) => "message-row msg-send-anim message-row-mention",
+                                    (true, false) => "message-row msg-send-anim",
+                                    (false, true) => "message-row message-row-mention",
+                                    (false, false) => "message-row",
+                                };
                                 let reply_preview = msg.reply_to_id.map(|rid| {
                                     all_msgs
                                         .iter()
@@ -392,7 +536,7 @@ pub fn ChatView(
                                             <span class="date-divider-line"></span>
                                         </div>
                                     })}
-                                    <div class="message-row">
+                                    <div class=row_class>
                                         <div class="avatar">
                                             {move || {
                                                 let url_opt = if is_mine {
@@ -443,7 +587,7 @@ pub fn ChatView(
                                                 } else if is_deleted {
                                                     view! { <div style="color:var(--text-secondary); font-style:italic;">"[Mesaj silindi]"</div> }.into_any()
                                                 } else {
-                                                    render_message_content(&body_content).into_any()
+                                                    render_message_content(&body_content, my_username.as_deref()).into_any()
                                                 }
                                             }}
 
@@ -623,44 +767,108 @@ pub fn ChatView(
                     </div>
                 })
             }}
-            <div class="composer-box">
-                <input node_ref=file_input_ref type="file" style="display:none;" on:change=on_file_selected />
-                <button
-                    type="button"
-                    class="icon-btn"
-                    title="Dosya veya Görsel Ekle"
-                    on:click=move |_| {
-                        if let Some(el) = file_input_ref.get() {
-                            el.click();
+            <div style="position:relative;">
+                {move || {
+                    let cands = mention_candidates();
+                    (!cands.is_empty()).then(|| {
+                        let sel = mention_idx.get().min(cands.len().saturating_sub(1));
+                        view! {
+                            <div class="mention-popup">
+                                {cands.into_iter().enumerate().map(|(i, (at_pos, _q, u))| {
+                                    let uname = u.username.clone();
+                                    let dname = u.display_name.clone();
+                                    let initial = dname.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                    let cls = if i == sel { "mention-item active" } else { "mention-item" };
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class=cls
+                                            on:mousedown=move |ev: web_sys::MouseEvent| {
+                                                ev.prevent_default();
+                                                apply_mention(at_pos, uname.clone());
+                                            }
+                                        >
+                                            <span class="mention-avatar">{initial}</span>
+                                            <strong>{dname}</strong>
+                                            <span style="color:var(--text-secondary); font-size:12px;">{format!("@{}", u.username)}</span>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
                         }
-                    }
-                >
-                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
-                        <line x1="8" y1="3" x2="8" y2="13"/>
-                        <line x1="3" y1="8" x2="13" y2="8"/>
-                    </svg>
-                </button>
-                <input
-                    class="composer-input"
-                    type="text"
-                    placeholder="Bir mesaj yaz... (sürükle & bırak desteklenir)"
-                    prop:value=move || draft.get()
-                    on:input=move |ev| {
-                        let val = event_target_value(&ev);
-                        draft.set(val.clone());
-                        if !val.trim().is_empty() {
-                            let now = js_sys::Date::now();
-                            if now - last_typing_ms.get_untracked() > 2500.0 {
-                                last_typing_ms.set(now);
-                                ws::send_ws_event(voices_shared::WsEvent::TypingStart {
-                                    conversation_id,
-                                    channel_id,
-                                });
+                    })
+                }}
+                <div class="composer-box">
+                    <input node_ref=file_input_ref type="file" style="display:none;" on:change=on_file_selected />
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        title="Dosya veya Görsel Ekle"
+                        on:click=move |_| {
+                            if let Some(el) = file_input_ref.get() {
+                                el.click();
                             }
                         }
-                    }
-                />
-                <button class="btn btn-primary btn-sm" type="submit">"Gönder"</button>
+                    >
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+                            <line x1="8" y1="3" x2="8" y2="13"/>
+                            <line x1="3" y1="8" x2="13" y2="8"/>
+                        </svg>
+                    </button>
+                    <input
+                        node_ref=composer_input_ref
+                        class="composer-input"
+                        type="text"
+                        placeholder="Bir mesaj yaz... (@etiketle, sürükle & bırak)"
+                        prop:value=move || draft.get()
+                        on:keydown=move |ev: web_sys::KeyboardEvent| {
+                            let cands = mention_candidates();
+                            if cands.is_empty() {
+                                return;
+                            }
+                            let key = ev.key();
+                            if key == "ArrowDown" {
+                                ev.prevent_default();
+                                mention_idx.update(|i| *i = (*i + 1) % cands.len());
+                            } else if key == "ArrowUp" {
+                                ev.prevent_default();
+                                mention_idx.update(|i| *i = if *i == 0 { cands.len() - 1 } else { *i - 1 });
+                            } else if key == "Tab" || key == "Enter" {
+                                ev.prevent_default();
+                                let sel = mention_idx.get_untracked().min(cands.len() - 1);
+                                let (at_pos, _q, u) = &cands[sel];
+                                apply_mention(*at_pos, u.username.clone());
+                            } else if key == "Escape" {
+                                mention_idx.set(0);
+                            }
+                        }
+                        on:input=move |ev| {
+                            let val = event_target_value(&ev);
+                            draft.set(val.clone());
+                            mention_idx.set(0);
+                            if !val.trim().is_empty() {
+                                let now = js_sys::Date::now();
+                                if now - last_typing_ms.get_untracked() > 2500.0 {
+                                    last_typing_ms.set(now);
+                                    ws::send_ws_event(voices_shared::WsEvent::TypingStart {
+                                        conversation_id,
+                                        channel_id,
+                                    });
+                                }
+                            }
+                        }
+                    />
+                    <button
+                        class=move || if send_anim.get() { "btn btn-primary btn-sm btn-send-anim" } else { "btn btn-primary btn-sm" }
+                        type="submit"
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px; height:14px;">
+                            <line x1="22" y1="2" x2="11" y2="13"/>
+                            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                        </svg>
+                        <span>"Gönder"</span>
+                    </button>
+                </div>
             </div>
         </form>
 

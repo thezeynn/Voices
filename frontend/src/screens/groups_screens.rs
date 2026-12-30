@@ -743,6 +743,9 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
     };
 
     let toggle_mute = move |_| {
+        if store.voice_deafened.get_untracked() {
+            return;
+        }
         let next = !store.voice_muted.get();
         store.voice_muted.set(next);
         if let Some(me) = store.current_user.get_untracked() {

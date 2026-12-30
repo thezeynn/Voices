@@ -1,8 +1,6 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use voices_shared::{
-    ChangePasswordRequest, PresenceStatus, UpdatePresenceRequest, UpdateProfileRequest,
-};
+use voices_shared::{ChangePasswordRequest, UpdateProfileRequest};
 use wasm_bindgen::JsCast;
 use web_sys::HtmlInputElement;
 
@@ -221,16 +219,21 @@ pub fn ProfileView(store: AppStore) -> impl IntoView {
 #[component]
 pub fn SettingsView(store: AppStore) -> impl IntoView {
     let status = RwSignal::new(Option::<String>::None);
-    let custom_status = RwSignal::new(
-        store
-            .current_user
-            .get_untracked()
-            .map(|u| u.custom_status)
-            .unwrap_or_default(),
-    );
     let save_gen = RwSignal::new(0u64);
-    let presence_gen = RwSignal::new(0u64);
-    let has_settings = Memo::new(move |_| store.settings.get().is_some());
+    let settings_loading = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        if store.settings.get().is_none() && !settings_loading.get_untracked() {
+            settings_loading.set(true);
+            spawn_local(async move {
+                if let Ok(s) = api::get_settings().await {
+                    apply_theme(&s.theme);
+                    store.settings.set(Some(s));
+                }
+                let _ = settings_loading.try_set(false);
+            });
+        }
+    });
 
     let apply_setting = move |mutate: Box<dyn FnOnce(&mut voices_shared::UserSettingsDto)>| {
         let mut updated_opt = None;
@@ -275,8 +278,9 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
         <div class="center-body">
             {move || status.get().map(|s| view! { <div class="success-banner">{s}</div> })}
 
-            {move || has_settings.get().then(|| match store.main_screen.get_untracked() {
+            {move || match store.main_screen.get() {
                 MainScreen::SettingsNotifications => view! {
+                    {move || store.settings.get().map(|_| view! {
                     <div class="card">
                         <h3 style="margin-bottom:12px;">"Bildirim Tercihleri"</h3>
                         <label class="list-row">
@@ -316,8 +320,10 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                                 } />
                         </label>
                     </div>
+                    })}
                 }.into_any(),
                 MainScreen::SettingsPrivacy => view! {
+                    {move || store.settings.get().map(|_| view! {
                     <div class="card">
                         <h3 style="margin-bottom:12px;">"Gizlilik ve Güvenlik"</h3>
                         <label class="list-row">
@@ -339,10 +345,12 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                                 } />
                         </label>
                     </div>
+                    })}
                 }.into_any(),
                 _ => view! {
                     <div class="card">
                         <h3 style="margin-bottom:12px;">"Uygulama ve Durum"</h3>
+                        {move || store.settings.get().is_some().then(|| view! {
                         <div class="form-field">
                             <label class="form-label">"Tema"</label>
                             <div style="display:flex; gap:8px;">
@@ -362,57 +370,10 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                                 >"Aydınlık Mod"</button>
                             </div>
                         </div>
-                        <div class="form-field">
-                            <label class="form-label">"Çevrimiçi Durumu"</label>
-                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                {[(PresenceStatus::Online, "Çevrimiçi"), (PresenceStatus::Idle, "Boşta"), (PresenceStatus::Dnd, "Rahatsız Etmeyin"), (PresenceStatus::Invisible, "Görünmez")].into_iter().map(|(st, label)| {
-                                    let is_cur = move || store.current_user.get().map(|u| u.status == st).unwrap_or(false);
-                                    view! {
-                                        <button
-                                            type="button"
-                                            class=move || if is_cur() { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
-                                            on:click=move |_| {
-                                                let cs = custom_status.try_get_untracked().unwrap_or_default();
-                                                let my_gen = presence_gen.try_get_untracked().unwrap_or(0).wrapping_add(1);
-                                                let _ = presence_gen.try_set(my_gen);
-                                                store.current_user.update(|u| {
-                                                    if let Some(user) = u {
-                                                        user.status = st;
-                                                        user.custom_status = cs.clone();
-                                                    }
-                                                });
-                                                let _ = status.try_set(Some(format!("Durum güncellendi: {label}")));
-                                                store.show_toast(false, format!("Durum güncellendi: {label}"));
-                                                spawn_local(async move {
-                                                    if let Err(e) = api::update_presence(UpdatePresenceRequest {
-                                                        status: st,
-                                                        custom_status: Some(cs),
-                                                    }).await {
-                                                        if presence_gen.try_get_untracked() == Some(my_gen) {
-                                                            store.show_toast(true, e);
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        >{label}</button>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        </div>
-                        <div class="form-field">
-                            <label class="form-label">"Özel Durum Mesajı"</label>
-                            <input class="input" placeholder="Aklından ne geçiyor?" prop:value=move || custom_status.get()
-                                on:input=move |ev| custom_status.set(event_target_value(&ev)) />
-                        </div>
-                        <button type="button" class="btn btn-danger btn-sm" on:click=move |_| {
-                            spawn_local(async move {
-                                let _ = api::logout().await;
-                                store.current_user.set(None);
-                            });
-                        }>"Çıkış Yap"</button>
+                        })}
                     </div>
                 }.into_any(),
-            })}
+            }}
         </div>
     }
 }

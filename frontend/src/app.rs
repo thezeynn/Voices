@@ -715,8 +715,12 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             <div style="display:flex; gap:4px;">
                                 <button
                                     class=move || if store.voice_muted.get() { "icon-btn danger" } else { "icon-btn" }
-                                    title=move || if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
+                                    disabled=move || store.voice_deafened.get()
+                                    title=move || if store.voice_deafened.get() { "Sağırlaştırma açıkken mikrofon açılamaz" } else if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
                                     on:click=move |_| {
+                                        if store.voice_deafened.get_untracked() {
+                                            return;
+                                        }
                                         let next = !store.voice_muted.get();
                                         store.voice_muted.set(next);
                                         spawn_local(async move {
@@ -770,8 +774,12 @@ fn MainShell(store: AppStore) -> impl IntoView {
                             <div style="display:flex; gap:4px;">
                                 <button
                                     class=move || if store.voice_muted.get() { "icon-btn danger" } else { "icon-btn" }
-                                    title=move || if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
+                                    disabled=move || store.voice_deafened.get()
+                                    title=move || if store.voice_deafened.get() { "Sağırlaştırma açıkken mikrofon açılamaz" } else if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
                                     on:click=move |_| {
+                                        if store.voice_deafened.get_untracked() {
+                                            return;
+                                        }
                                         let next = !store.voice_muted.get();
                                         store.voice_muted.set(next);
                                         if let Some(me) = store.current_user.get_untracked() {
@@ -927,12 +935,13 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         <div class="card" style="display:flex; flex-direction:column; gap:6px;">
                                             {convs.into_iter().map(|c| {
                                                 let cid = c.id;
+                                                let me_id = store.current_user.get_untracked().map(|u| u.id);
                                                 let st_class = format!("status-dot status-{}", c.peer.status.as_str());
                                                 let initial = c.peer.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                                                 let avatar = c.peer.avatar_url.map(|u| api::resolve_media_url(&u));
                                                 let (last_preview, last_time) = match &c.last_message {
                                                     Some(m) if m.deleted_at.is_some() => (
-                                                        "[Mesaj silindi]".to_string(),
+                                                        "Son mesaj: [Mesaj silindi]".to_string(),
                                                         crate::screens::chat_view::format_local_hhmm(m.created_at),
                                                     ),
                                                     Some(m) => {
@@ -945,8 +954,13 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                             }
                                                             p
                                                         };
+                                                        let sender_label = if Some(m.sender.id) == me_id {
+                                                            "Ben"
+                                                        } else {
+                                                            m.sender.display_name.as_str()
+                                                        };
                                                         (
-                                                            format!("{}: {}", m.sender.display_name, preview),
+                                                            format!("Son mesaj: {}: {}", sender_label, preview),
                                                             crate::screens::chat_view::format_local_hhmm(m.created_at),
                                                         )
                                                     }
@@ -1488,25 +1502,73 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                     </div>
                                 })
                             })}
-                            <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
+                            <div style="display:flex; gap:8px; justify-content:flex-end; align-items:center; flex-wrap:wrap;">
                                 {(!is_me).then(|| view! {
                                     <>
                                         {(!is_friend).then(|| view! {
-                                            <button class="btn btn-surface btn-sm" on:click=move |_| {
-                                                spawn_local(async move {
-                                                    let req = voices_shared::SendFriendRequestDto {
-                                                        target_user_id: Some(uid),
-                                                        target_username: None,
-                                                    };
-                                                    match api::send_friend_request(req).await {
-                                                        Ok(_) => member_action_msg.set(Some("Arkadaşlık isteği gönderildi.".into())),
-                                                        Err(e) => member_action_msg.set(Some(e)),
-                                                    }
-                                                });
-                                            }>"Arkadaş Ekle"</button>
+                                            <button
+                                                type="button"
+                                                class="icon-btn"
+                                                title="Arkadaş Ekle"
+                                                aria-label="Arkadaş Ekle"
+                                                on:click=move |_| {
+                                                    spawn_local(async move {
+                                                        let req = voices_shared::SendFriendRequestDto {
+                                                            target_user_id: Some(uid),
+                                                            target_username: None,
+                                                        };
+                                                        match api::send_friend_request(req).await {
+                                                            Ok(_) => member_action_msg.set(Some("Arkadaşlık isteği gönderildi.".into())),
+                                                            Err(e) => member_action_msg.set(Some(e)),
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                    <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                                                    <circle cx="8.5" cy="7" r="4"/>
+                                                    <line x1="20" y1="8" x2="20" y2="14"/>
+                                                    <line x1="17" y1="11" x2="23" y2="11"/>
+                                                </svg>
+                                            </button>
                                         })}
                                         {is_friend.then(|| view! {
-                                            <button class="btn btn-surface btn-sm" on:click=move |_| {
+                                            <button
+                                                type="button"
+                                                class="icon-btn"
+                                                title="Sesli Ara"
+                                                aria-label="Sesli Ara"
+                                                on:click=move |_| {
+                                                    spawn_local(async move {
+                                                        match api::open_dm(uid).await {
+                                                            Ok(conv) => {
+                                                                let cid = conv.id;
+                                                                store.conversations.update(|list| {
+                                                                    if !list.iter().any(|c| c.id == cid) {
+                                                                        list.insert(0, conv);
+                                                                    }
+                                                                });
+                                                                selected_member.set(None);
+                                                                store.main_screen.set(MainScreen::DirectMessage(cid));
+                                                                join_dm_call(store, cid);
+                                                            }
+                                                            Err(e) => member_action_msg.set(Some(e)),
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
+                                                </svg>
+                                            </button>
+                                        })}
+                                        <button
+                                            type="button"
+                                            class="icon-btn"
+                                            style="color:var(--accent); border-color:rgba(34, 255, 102, 0.35); background:var(--accent-soft);"
+                                            title="Mesaj Gönder"
+                                            aria-label="Mesaj Gönder"
+                                            on:click=move |_| {
                                                 spawn_local(async move {
                                                     match api::open_dm(uid).await {
                                                         Ok(conv) => {
@@ -1517,31 +1579,17 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                 }
                                                             });
                                                             selected_member.set(None);
-                                                            store.main_screen.set(MainScreen::DirectMessage(cid));
-                                                            join_dm_call(store, cid);
+                                                            open_dm(cid);
                                                         }
                                                         Err(e) => member_action_msg.set(Some(e)),
                                                     }
                                                 });
-                                            }>"Sesli Ara"</button>
-                                        })}
-                                        <button class="btn btn-primary btn-sm" on:click=move |_| {
-                                            spawn_local(async move {
-                                                match api::open_dm(uid).await {
-                                                    Ok(conv) => {
-                                                        let cid = conv.id;
-                                                        store.conversations.update(|list| {
-                                                            if !list.iter().any(|c| c.id == cid) {
-                                                                list.insert(0, conv);
-                                                            }
-                                                        });
-                                                        selected_member.set(None);
-                                                        open_dm(cid);
-                                                    }
-                                                    Err(e) => member_action_msg.set(Some(e)),
-                                                }
-                                            });
-                                        }>"Mesaj Gönder"</button>
+                                            }
+                                        >
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                                            </svg>
+                                        </button>
                                     </>
                                 })}
                                 <button class="btn btn-surface btn-sm" on:click=move |_| selected_member.set(None)>"Kapat"</button>

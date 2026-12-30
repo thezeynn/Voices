@@ -1392,7 +1392,10 @@ window.VoicesVoice = (function () {
     }
 
     async function setMuted(muted) {
-        const next = !!muted;
+        let next = !!muted;
+        if (isDeafened && !next) {
+            next = true;
+        }
         if (next !== isMuted && window.VoicesAudioFX) {
             if (next) window.VoicesAudioFX.playMute();
             else window.VoicesAudioFX.playUnmute();
