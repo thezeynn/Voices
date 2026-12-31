@@ -982,7 +982,12 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9V8a5 5 0 0 1 10 0v1"/><rect x="2" y="9" width="2.5" height="4" rx="1"/><rect x="11.5" y="9" width="2.5" height="4" rx="1"/></svg>
                                 </button>
                                 <button
-                                    class=move || if store.screen_sharing_active.get() { "icon-btn active" } else { "icon-btn" }
+                                    class=move || if store.screen_sharing_active.get() { "icon-btn" } else { "icon-btn danger" }
+                                    style=move || if store.screen_sharing_active.get() {
+                                        "color:var(--success); border-color:rgba(34,255,102,0.4); background:rgba(34,255,102,0.14);"
+                                    } else {
+                                        ""
+                                    }
                                     title=move || if store.screen_sharing_active.get() { "Ekran Paylaşımını Durdur" } else { "Ekran Paylaş (720p 30FPS)" }
                                     on:click=move |_| {
                                         if store.screen_sharing_active.get_untracked() {

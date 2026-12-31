@@ -254,7 +254,7 @@ pub fn start_native_capture(
                 && CAPTURE_GEN.load(Ordering::SeqCst) == my_gen
             {
                 let start = Instant::now();
-                let mut mon_rect: Option<(i32, i32, u32, u32)> = None;
+                let mut src_rect: Option<(i32, i32, u32, u32)> = None;
 
                 let img_opt = if is_monitor {
                     xcap::Monitor::all()
@@ -268,7 +268,7 @@ pub fn start_native_capture(
                             let my = m.y().unwrap_or(0);
                             let mw = m.width().unwrap_or(1280).max(1);
                             let mh = m.height().unwrap_or(720).max(1);
-                            mon_rect = Some((mx, my, mw, mh));
+                            src_rect = Some((mx, my, mw, mh));
                             m.capture_image().ok()
                         })
                 } else {
@@ -278,24 +278,31 @@ pub fn start_native_capture(
                             list.into_iter()
                                 .find(|w| w.id().ok() == Some(target_id))
                         })
-                        .and_then(|w| w.capture_image().ok())
+                        .and_then(|w| {
+                            let wx = w.x().unwrap_or(0);
+                            let wy = w.y().unwrap_or(0);
+                            let ww = w.width().unwrap_or(1280).max(1);
+                            let wh = w.height().unwrap_or(720).max(1);
+                            src_rect = Some((wx, wy, ww, wh));
+                            w.capture_image().ok()
+                        })
                 };
 
                 if let Some(rgba) = img_opt {
                     downscale_rgba_into_rgb(&rgba, &mut rgb_buf, 1280, 720);
 
-                    // Draw Windows mouse cursor ONLY in Full Desktop mode (hide in Game/Window mode)
-                    if is_monitor {
-                        if let (Some((mx, my, mw, mh)), Some((gx, gy))) =
-                            (mon_rect, get_visible_cursor_pos())
-                        {
-                            let rx = gx - mx;
-                            let ry = gy - my;
-                            if rx >= 0 && ry >= 0 && rx < mw as i32 && ry < mh as i32 {
-                                let sx = ((rx as i64 * 1280) / mw as i64) as i32;
-                                let sy = ((ry as i64 * 720) / mh as i64) as i32;
-                                draw_cursor_on_rgb(&mut rgb_buf, 1280, 720, sx, sy);
-                            }
+                    // Draw cursor whenever Windows reports it as visible (CURSOR_SHOWING != 0).
+                    // In FPS games like CS2 during combat, CURSOR_SHOWING is 0 so it stays hidden;
+                    // in menus, desktop, or normal windows where the OS cursor is visible, it is drawn.
+                    if let (Some((rx0, ry0, rw, rh)), Some((gx, gy))) =
+                        (src_rect, get_visible_cursor_pos())
+                    {
+                        let rx = gx - rx0;
+                        let ry = gy - ry0;
+                        if rx >= 0 && ry >= 0 && rx < rw as i32 && ry < rh as i32 {
+                            let sx = ((rx as i64 * 1280) / rw as i64) as i32;
+                            let sy = ((ry as i64 * 720) / rh as i64) as i32;
+                            draw_cursor_on_rgb(&mut rgb_buf, 1280, 720, sx, sy);
                         }
                     }
 
