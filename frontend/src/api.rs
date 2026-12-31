@@ -126,6 +126,10 @@ fn translate_error(msg: &str) -> String {
         "Invalid or expired refresh token" => "Oturum süresi doldu, lütfen tekrar giriş yapın.".into(),
         "Unauthorized" => "Bu işlem için yetkiniz yok.".into(),
         "Forbidden" => "Bu işlem için izniniz yok.".into(),
+        "Forbidden: You must be friends with this user to start a direct message"
+        | "You must be friends with this user to start a direct message" => {
+            "Bu kullanıcıya direkt mesaj göndermek için arkadaş olmalısınız.".into()
+        }
         other => other.to_string(),
     }
 }

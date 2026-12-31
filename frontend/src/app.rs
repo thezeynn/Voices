@@ -77,7 +77,7 @@ fn merge_message_lists(
         }
         let optimistic_confirmed = merged.iter().any(|f| {
             f.sender.id == m.sender.id
-                && f.content == m.content
+                && f.content.trim() == m.content.trim()
                 && (f.created_at - m.created_at).num_seconds().abs() < 120
         });
         if optimistic_confirmed {

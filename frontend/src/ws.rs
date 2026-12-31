@@ -201,7 +201,7 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                     } else if Some(msg.sender.id) == me_id {
                         if let Some(pos) = list.iter().position(|m| {
                             m.sender.id == msg.sender.id
-                                && m.content == msg.content
+                                && m.content.trim() == msg.content.trim()
                                 && m.id != msg.id
                                 && m.edited_at.is_none()
                                 && (msg.created_at - m.created_at).num_seconds().abs() < 120
@@ -231,7 +231,7 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                         // Replace optimistic message from current user with server message
                         if let Some(pos) = list.iter().position(|m| {
                             m.sender.id == msg.sender.id
-                                && m.content == msg.content
+                                && m.content.trim() == msg.content.trim()
                                 && m.id != msg.id
                                 && m.edited_at.is_none()
                                 && (msg.created_at - m.created_at).num_seconds().abs() < 120

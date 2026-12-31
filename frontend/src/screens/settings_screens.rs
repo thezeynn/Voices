@@ -500,13 +500,20 @@ pub fn NotificationsView(store: AppStore) -> impl IntoView {
                     list.into_iter().map(|n| {
                         let title = localize_notif_title(&n.title);
                         let body = localize_notif_body(&n.body);
+                        let date_str = crate::screens::chat_view::format_local_date(n.created_at);
+                        let time_str = crate::screens::chat_view::format_local_hhmm(n.created_at);
                         view! {
                             <div class="list-row">
-                                <div>
+                                <div style="min-width:0; flex:1;">
                                     <strong>{title}</strong>
                                     <div style="font-size:13px; color:var(--text-secondary);">{body}</div>
                                 </div>
-                                {(!n.is_read).then(|| view! { <span class="badge">"Yeni"</span> })}
+                                <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+                                    <span style="font-size:12px; color:var(--text-muted); white-space:nowrap;">
+                                        {format!("{date_str} · {time_str}")}
+                                    </span>
+                                    {(!n.is_read).then(|| view! { <span class="badge">"Yeni"</span> })}
+                                </div>
                             </div>
                         }
                     }).collect_view().into_any()

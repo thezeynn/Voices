@@ -443,9 +443,10 @@ pub fn ChatView(
             return;
         }
         let att_ids: Vec<Uuid> = atts.iter().map(|a| a.id).collect();
-        let text_clone = text.clone();
+        let trimmed_text = text.trim().to_string();
+        let text_clone = trimmed_text.clone();
         let req = SendMessageRequest {
-            content: text,
+            content: trimmed_text,
             reply_to_id: reply_to.get(),
             attachment_ids: if att_ids.is_empty() { None } else { Some(att_ids) },
         };

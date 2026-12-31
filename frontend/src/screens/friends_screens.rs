@@ -802,7 +802,7 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
                 <button class="btn btn-primary" type="submit">"Ara"</button>
             </form>
             {move || status_msg.get().map(|m| view! {
-                <div style="background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px;">
+                <div style="background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px; margin:4px 0 8px 0;">
                     {m}
                 </div>
             })}
