@@ -684,6 +684,11 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 });
             }
         }
+        WsEvent::UserPoked { from_user, message } => {
+            crate::voice_bridge::playPoke();
+            crate::voice_bridge::requestAttention();
+            store.incoming_poke.set(Some((from_user, message)));
+        }
         _ => {}
     }
 }

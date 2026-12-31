@@ -326,6 +326,11 @@ enum ContextMenuTarget {
         x: i32,
         y: i32,
     },
+    Member {
+        user: voices_shared::UserSummary,
+        x: i32,
+        y: i32,
+    },
 }
 
 fn format_voice_duration(total_secs: i64) -> String {
@@ -1296,11 +1301,23 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                             let initial = m.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                                                             let avatar = m.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
                                                             let u_click = m.user.clone();
+                                                            let u_ctx = m.user.clone();
                                                             view! {
-                                                                <div class="nav-item" style="padding:7px 8px; cursor:pointer;" on:click=move |_| {
-                                                                    member_action_msg.set(None);
-                                                                    selected_member.set(Some(u_click.clone()));
-                                                                }>
+                                                                <div class="nav-item" style="padding:7px 8px; cursor:pointer;"
+                                                                    on:click=move |_| {
+                                                                        member_action_msg.set(None);
+                                                                        selected_member.set(Some(u_click.clone()));
+                                                                    }
+                                                                    on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                                                        ev.prevent_default();
+                                                                        ev.stop_propagation();
+                                                                        ctx_menu.set(Some(ContextMenuTarget::Member {
+                                                                            user: u_ctx.clone(),
+                                                                            x: ev.client_x(),
+                                                                            y: ev.client_y(),
+                                                                        }));
+                                                                    }
+                                                                >
                                                                     <span style="display:flex; align-items:center; gap:9px; min-width:0;">
                                                                         <div class="avatar sm">
                                                                             {match avatar {
@@ -1325,11 +1342,23 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                             let initial = m.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                                                             let avatar = m.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
                                                             let u_click = m.user.clone();
+                                                            let u_ctx = m.user.clone();
                                                             view! {
-                                                                <div class="nav-item" style="padding:7px 8px; cursor:pointer; opacity:0.65;" on:click=move |_| {
-                                                                    member_action_msg.set(None);
-                                                                    selected_member.set(Some(u_click.clone()));
-                                                                }>
+                                                                <div class="nav-item" style="padding:7px 8px; cursor:pointer; opacity:0.65;"
+                                                                    on:click=move |_| {
+                                                                        member_action_msg.set(None);
+                                                                        selected_member.set(Some(u_click.clone()));
+                                                                    }
+                                                                    on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                                                        ev.prevent_default();
+                                                                        ev.stop_propagation();
+                                                                        ctx_menu.set(Some(ContextMenuTarget::Member {
+                                                                            user: u_ctx.clone(),
+                                                                            x: ev.client_x(),
+                                                                            y: ev.client_y(),
+                                                                        }));
+                                                                    }
+                                                                >
                                                                     <span style="display:flex; align-items:center; gap:9px; min-width:0;">
                                                                         <div class="avatar sm">
                                                                             {match avatar {
@@ -1377,11 +1406,23 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                         let initial = f.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                                                                         let avatar = f.avatar_url.clone().map(|u| api::resolve_media_url(&u));
                                                                         let u_click = f.clone();
+                                                                        let u_ctx = f.clone();
                                                                         view! {
-                                                                            <div class="nav-item" style="padding:7px 8px; cursor:pointer;" on:click=move |_| {
-                                                                                member_action_msg.set(None);
-                                                                                selected_member.set(Some(u_click.clone()));
-                                                                            }>
+                                                                            <div class="nav-item" style="padding:7px 8px; cursor:pointer;"
+                                                                                on:click=move |_| {
+                                                                                    member_action_msg.set(None);
+                                                                                    selected_member.set(Some(u_click.clone()));
+                                                                                }
+                                                                                on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                                                                    ev.prevent_default();
+                                                                                    ev.stop_propagation();
+                                                                                    ctx_menu.set(Some(ContextMenuTarget::Member {
+                                                                                        user: u_ctx.clone(),
+                                                                                        x: ev.client_x(),
+                                                                                        y: ev.client_y(),
+                                                                                    }));
+                                                                                }
+                                                                            >
                                                                                 <span style="display:flex; align-items:center; gap:9px; min-width:0;">
                                                                                     <div class="avatar sm">
                                                                                         {match avatar {
@@ -1405,11 +1446,23 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                         let initial = f.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                                                                         let avatar = f.avatar_url.clone().map(|u| api::resolve_media_url(&u));
                                                                         let u_click = f.clone();
+                                                                        let u_ctx = f.clone();
                                                                         view! {
-                                                                            <div class="nav-item" style="padding:7px 8px; cursor:pointer; opacity:0.65;" on:click=move |_| {
-                                                                                member_action_msg.set(None);
-                                                                                selected_member.set(Some(u_click.clone()));
-                                                                            }>
+                                                                            <div class="nav-item" style="padding:7px 8px; cursor:pointer; opacity:0.65;"
+                                                                                on:click=move |_| {
+                                                                                    member_action_msg.set(None);
+                                                                                    selected_member.set(Some(u_click.clone()));
+                                                                                }
+                                                                                on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                                                                    ev.prevent_default();
+                                                                                    ev.stop_propagation();
+                                                                                    ctx_menu.set(Some(ContextMenuTarget::Member {
+                                                                                        user: u_ctx.clone(),
+                                                                                        x: ev.client_x(),
+                                                                                        y: ev.client_y(),
+                                                                                    }));
+                                                                                }
+                                                                            >
                                                                                 <span style="display:flex; align-items:center; gap:9px; min-width:0;">
                                                                                     <div class="avatar sm">
                                                                                         {match avatar {
@@ -1441,13 +1494,24 @@ fn MainShell(store: AppStore) -> impl IntoView {
             // RIGHT-CLICK CONTEXT MENU
             {move || ctx_menu.get().map(|target| {
                 let (x, y) = match &target {
-                    ContextMenuTarget::Group { x, y, .. } | ContextMenuTarget::Channel { x, y, .. } => (*x, *y),
+                    ContextMenuTarget::Group { x, y, .. }
+                    | ContextMenuTarget::Channel { x, y, .. }
+                    | ContextMenuTarget::Member { x, y, .. } => (*x, *y),
                 };
+                let (vw, vh) = web_sys::window()
+                    .map(|w| {
+                        let iw = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1280.0) as i32;
+                        let ih = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(820.0) as i32;
+                        (iw, ih)
+                    })
+                    .unwrap_or((1280, 820));
+                let left = x.min((vw - 196).max(8)).max(8);
+                let top = y.min((vh - 120).max(8)).max(8);
                 view! {
                     <div class="context-menu-backdrop" on:click=move |_| ctx_menu.set(None) on:contextmenu=move |ev: web_sys::MouseEvent| { ev.prevent_default(); ctx_menu.set(None); }>
                         <div
                             class="context-menu"
-                            style=format!("left: {}px; top: {}px;", x, y)
+                            style=format!("left: {}px; top: {}px;", left, top)
                             on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()
                         >
                             {match target {
@@ -1482,6 +1546,31 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         rename_channel.set(Some((channel_id, current_name.clone())));
                                     }>"Oda İsmini Değiştir"</button>
                                 }.into_any(),
+                                ContextMenuTarget::Member { user, .. } => {
+                                    let uid = user.id;
+                                    let poke_name = user.display_name.clone();
+                                    let is_me = store.current_user.get_untracked().map(|me| me.id == uid).unwrap_or(false);
+                                    let u_profile = user.clone();
+                                    view! {
+                                        <>
+                                            {(!is_me).then(|| view! {
+                                                <button class="context-menu-item" on:click=move |_| {
+                                                    ctx_menu.set(None);
+                                                    ws::send_ws_event(voices_shared::WsEvent::UserPoke {
+                                                        target_user_id: uid,
+                                                        message: None,
+                                                    });
+                                                    store.show_toast(false, format!("{} dürtüldü!", poke_name));
+                                                }>"Dürt (Poke)"</button>
+                                            })}
+                                            <button class="context-menu-item" on:click=move |_| {
+                                                ctx_menu.set(None);
+                                                member_action_msg.set(None);
+                                                selected_member.set(Some(u_profile.clone()));
+                                            }>"Profili Gör"</button>
+                                        </>
+                                    }.into_any()
+                                }
                             }}
                         </div>
                     </div>
@@ -1553,6 +1642,40 @@ fn MainShell(store: AppStore) -> impl IntoView {
                 target=selected_member
                 status_msg=member_action_msg
             />
+
+            // INCOMING POKE ALERT MODAL
+            {move || store.incoming_poke.get().map(|(from_user, msg)| {
+                let initial = from_user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                let avatar = from_user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                view! {
+                    <div class="modal-backdrop" on:click=move |_| store.incoming_poke.set(None)>
+                        <div class="modal-card" style="max-width:360px; text-align:center;" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                            <div style="display:flex; flex-direction:column; align-items:center; gap:10px;">
+                                <div class="avatar lg">
+                                    {match avatar {
+                                        Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                        None => view! { <span>{initial}</span> }.into_any(),
+                                    }}
+                                </div>
+                                <div style="font-size:16px; font-weight:700;">
+                                    {format!("{} seni dürttü!", from_user.display_name)}
+                                </div>
+                                <div style="font-size:12.5px; color:var(--text-secondary);">
+                                    {format!("@{}", from_user.username)}
+                                </div>
+                                {msg.map(|m| view! {
+                                    <div style="background:var(--bg-surface); border:1px solid var(--border); padding:8px 12px; border-radius:var(--radius-sm); font-size:13px; width:100%;">
+                                        {m}
+                                    </div>
+                                })}
+                                <button class="btn btn-primary" style="width:100%; margin-top:6px;" on:click=move |_| store.incoming_poke.set(None)>
+                                    "Tamam"
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
         </div>
     }
 }

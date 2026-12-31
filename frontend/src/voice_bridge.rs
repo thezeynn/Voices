@@ -18,6 +18,9 @@ extern "C" {
     pub fn playMention();
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
+    pub fn playPoke();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
     pub fn playStartup();
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
@@ -28,6 +31,12 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
     pub fn openExternal(url: &str);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub async fn getAutostartEnabled() -> JsValue;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"], catch)]
+    pub async fn setAutostartEnabled(enabled: bool) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesUI"])]
     pub fn scrollToBottom(el: &web_sys::Element);

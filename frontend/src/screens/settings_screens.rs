@@ -221,6 +221,16 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
     let status = RwSignal::new(Option::<String>::None);
     let save_gen = RwSignal::new(0u64);
     let settings_loading = RwSignal::new(false);
+    let autostart_enabled = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        spawn_local(async move {
+            let val = crate::voice_bridge::getAutostartEnabled().await;
+            if let Some(b) = val.as_bool() {
+                let _ = autostart_enabled.try_set(b);
+            }
+        });
+    });
 
     Effect::new(move |_| {
         if store.settings.get().is_none() && !settings_loading.get_untracked() {
@@ -350,6 +360,24 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                 _ => view! {
                     <div class="card">
                         <h3 style="margin-bottom:12px;">"Uygulama ve Durum"</h3>
+                        <label class="list-row" style="margin-bottom:14px;">
+                            <span>"Windows açılışında otomatik başlat (Sistem tepsisinde gizli)"</span>
+                            <input type="checkbox"
+                                prop:checked=move || autostart_enabled.get()
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    autostart_enabled.set(checked);
+                                    spawn_local(async move {
+                                        match crate::voice_bridge::setAutostartEnabled(checked).await {
+                                            Ok(_) => store.show_toast(false, if checked { "Windows başlangıcına eklendi" } else { "Windows başlangıcından kaldırıldı" }),
+                                            Err(_) => {
+                                                autostart_enabled.set(!checked);
+                                                store.show_toast(true, "Başlangıç ayarı güncellenemedi");
+                                            }
+                                        }
+                                    });
+                                } />
+                        </label>
                         {move || store.settings.get().is_some().then(|| view! {
                         <div class="form-field">
                             <label class="form-label">"Tema"</label>

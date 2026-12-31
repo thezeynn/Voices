@@ -134,6 +134,14 @@ pub fn UserProfileModal(
                                             style="position:absolute; right:0; top:34px; min-width:165px; z-index:20;"
                                             on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()
                                         >
+                                            <button class="context-menu-item" on:click=move |_| {
+                                                menu_open.set(false);
+                                                crate::ws::send_ws_event(voices_shared::WsEvent::UserPoke {
+                                                    target_user_id: uid,
+                                                    message: None,
+                                                });
+                                                status_msg.set(Some("Kullanıcı dürtüldü!".into()));
+                                            }>"Dürt (Poke)"</button>
                                             {is_friend.then(|| view! {
                                                 <button class="context-menu-item" on:click=move |_| {
                                                     menu_open.set(false);
@@ -484,9 +492,17 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                 let uid = u.id;
                                 let u_click = u.clone();
                                 let u_menu = u.clone();
+                                let u_ctx = u.clone();
                                 let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
-                                    <div class="list-row">
+                                    <div
+                                        class="list-row"
+                                        on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                            ev.prevent_default();
+                                            ev.stop_propagation();
+                                            action_menu.set(Some((u_ctx.clone(), ev.client_x(), ev.client_y())));
+                                        }
+                                    >
                                         <div style="display:flex; align-items:center; gap:10px; cursor:pointer;" on:click=move |_| {
                                             invite_status.set(None);
                                             invite_target.set(Some(u_click.clone()));
@@ -640,9 +656,17 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                 let uid = u.id;
                                 let u_click = u.clone();
                                 let u_menu = u.clone();
+                                let u_ctx = u.clone();
                                 let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
-                                    <div class="list-row">
+                                    <div
+                                        class="list-row"
+                                        on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                            ev.prevent_default();
+                                            ev.stop_propagation();
+                                            action_menu.set(Some((u_ctx.clone(), ev.client_x(), ev.client_y())));
+                                        }
+                                    >
                                         <div style="display:flex; align-items:center; gap:10px; cursor:pointer;" on:click=move |_| {
                                             invite_status.set(None);
                                             invite_target.set(Some(u_click.clone()));
@@ -702,6 +726,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
 
             {move || action_menu.get().map(|(u, x, y)| {
                 let uid = u.id;
+                let poke_name = u.display_name.clone();
                 let u_for_invite = u.clone();
                 let u_for_block = u.clone();
                 view! {
@@ -711,6 +736,14 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                             style=format!("left: {}px; top: {}px; transform: translateX(-85%);", x, y)
                             on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()
                         >
+                            <button class="context-menu-item" on:click=move |_| {
+                                action_menu.set(None);
+                                crate::ws::send_ws_event(voices_shared::WsEvent::UserPoke {
+                                    target_user_id: uid,
+                                    message: None,
+                                });
+                                store.show_toast(false, format!("{} dürtüldü!", poke_name));
+                            }>"Dürt (Poke)"</button>
                             <button class="context-menu-item" on:click=move |_| {
                                 action_menu.set(None);
                                 invite_status.set(None);

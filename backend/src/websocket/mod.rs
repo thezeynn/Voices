@@ -296,6 +296,28 @@ async fn handle_client_event(state: &AppState, user_id: Uuid, username: &str, ev
                 }
             }
         }
+        WsEvent::UserPoke {
+            target_user_id,
+            message,
+        } => {
+            if target_user_id == user_id {
+                return;
+            }
+            if let Ok(from_user) =
+                crate::users::repositories::get_user_summary(&state.db, user_id, false).await
+            {
+                let clean_msg = message
+                    .map(|m| m.trim().chars().take(120).collect::<String>())
+                    .filter(|m| !m.is_empty());
+                state.ws_hub.send_to_user(
+                    target_user_id,
+                    &WsEvent::UserPoked {
+                        from_user,
+                        message: clean_msg,
+                    },
+                );
+            }
+        }
         _ => {}
     }
 }

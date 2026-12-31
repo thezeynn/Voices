@@ -23,6 +23,24 @@ window.VoicesWindow = (function () {
             window.open(url, "_blank", "noopener,noreferrer");
             return Promise.resolve();
         },
+        isAutostartLaunch: () => {
+            if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+                return invoke("is_autostart_launch").catch(() => false);
+            }
+            return Promise.resolve(false);
+        },
+        getAutostartEnabled: () => {
+            if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+                return invoke("get_autostart_enabled").catch(() => false);
+            }
+            return Promise.resolve(false);
+        },
+        setAutostartEnabled: (enabled) => {
+            if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+                return invoke("set_autostart_enabled", { enabled });
+            }
+            return Promise.resolve();
+        },
     };
 })();
 
@@ -140,28 +158,44 @@ window.VoicesAudioFX = (function () {
             tone(783.99, 0.0, 0.11, 0.15);
             tone(1046.50, 0.09, 0.18, 0.16);
         },
+        playPoke: function () {
+            // Attention-grabbing TeamSpeak-style poke alert chime
+            tone(880.0, 0.0, 0.09, 0.24);
+            tone(1174.66, 0.09, 0.10, 0.26);
+            tone(880.0, 0.21, 0.09, 0.24);
+            tone(1318.51, 0.30, 0.22, 0.28);
+        },
         playStartup: function () {
             if (window.__voicesStartupPlayed) return;
             window.__voicesStartupPlayed = true;
-            try {
-                const audio = new Audio("/assets/startup.mp3");
-                audio.volume = 0.85;
-                const p = audio.play();
-                if (p && typeof p.catch === "function") {
-                    p.catch(() => {
-                        const unlock = () => {
-                            window.removeEventListener("pointerdown", unlock, true);
-                            window.removeEventListener("keydown", unlock, true);
-                            try {
-                                audio.currentTime = 0;
-                                audio.play().catch(() => {});
-                            } catch (_) {}
-                        };
-                        window.addEventListener("pointerdown", unlock, true);
-                        window.addEventListener("keydown", unlock, true);
-                    });
-                }
-            } catch (_) {}
+            const run = () => {
+                try {
+                    const audio = new Audio("/assets/startup.mp3");
+                    audio.volume = 0.85;
+                    const p = audio.play();
+                    if (p && typeof p.catch === "function") {
+                        p.catch(() => {
+                            const unlock = () => {
+                                window.removeEventListener("pointerdown", unlock, true);
+                                window.removeEventListener("keydown", unlock, true);
+                                try {
+                                    audio.currentTime = 0;
+                                    audio.play().catch(() => {});
+                                } catch (_) {}
+                            };
+                            window.addEventListener("pointerdown", unlock, true);
+                            window.addEventListener("keydown", unlock, true);
+                        });
+                    }
+                } catch (_) {}
+            };
+            if (window.VoicesWindow && typeof window.VoicesWindow.isAutostartLaunch === "function") {
+                window.VoicesWindow.isAutostartLaunch().then((silent) => {
+                    if (!silent) run();
+                }).catch(() => run());
+            } else {
+                run();
+            }
         },
     };
 })();

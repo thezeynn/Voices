@@ -28,6 +28,11 @@ pub enum WsEvent {
         channel_id: Uuid,
         is_speaking: bool,
     },
+    #[serde(rename = "user.poke")]
+    UserPoke {
+        target_user_id: Uuid,
+        message: Option<String>,
+    },
 
     // Server -> Client: Messaging
     #[serde(rename = "message.created")]
@@ -131,5 +136,12 @@ pub enum WsEvent {
     CallEnded {
         conversation_id: Uuid,
         user_id: Uuid,
+    },
+
+    // Server -> Client: Social / Poke
+    #[serde(rename = "user.poked")]
+    UserPoked {
+        from_user: UserSummary,
+        message: Option<String>,
     },
 }
