@@ -1,3 +1,5 @@
+mod capture;
+
 #[tauri::command]
 fn win_minimize(window: tauri::Window) {
     let _ = window.minimize();
@@ -160,6 +162,14 @@ async fn check_and_apply_update(app: tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager;
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
@@ -180,6 +190,35 @@ pub fn run() {
             if let Some(win) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
                     let _ = win.set_icon(icon.clone());
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::{
+                        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                        COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                    };
+                    use webview2_com::PermissionRequestedEventHandler;
+                    let _ = win.with_webview(|webview| unsafe {
+                        if let Ok(core) = webview.controller().CoreWebView2() {
+                            let mut token = 0i64;
+                            let handler = PermissionRequestedEventHandler::create(Box::new(
+                                move |_sender, args| {
+                                    if let Some(args) = args {
+                                        let mut kind =
+                                            COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                                        if args.PermissionKind(&mut kind).is_ok()
+                                            && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                                        {
+                                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                                        }
+                                    }
+                                    Ok(())
+                                },
+                            ));
+                            let _ = core.add_PermissionRequested(&handler, &mut token);
+                        }
+                    });
                 }
                 if start_hidden {
                     let _ = win.hide();
@@ -261,7 +300,10 @@ pub fn run() {
             open_external,
             is_autostart_launch,
             get_autostart_enabled,
-            set_autostart_enabled
+            set_autostart_enabled,
+            capture::list_capture_sources,
+            capture::start_native_capture,
+            capture::stop_native_capture
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voices desktop application");

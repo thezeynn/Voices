@@ -695,15 +695,23 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             user,
             mode,
         } => {
+            let uid = user.id;
+            let dto = voices_shared::ScreenShareParticipantDto { user, mode };
+            if let Some(cid) = channel_id {
+                store.channel_screen_sharers.update(|map| {
+                    let list = map.entry(cid).or_default();
+                    list.retain(|x| x.user.id != uid);
+                    list.push(dto.clone());
+                });
+            }
             let in_scope = (channel_id.is_some()
                 && store.active_voice_channel.get_untracked() == channel_id)
                 || (conversation_id.is_some()
                     && store.active_dm_call.get_untracked() == conversation_id);
             if in_scope {
-                let uid = user.id;
                 store.active_screen_sharers.update(|list| {
                     list.retain(|x| x.user.id != uid);
-                    list.push(voices_shared::ScreenShareParticipantDto { user, mode });
+                    list.push(dto);
                 });
             }
         }
@@ -712,6 +720,16 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             conversation_id,
             user_id,
         } => {
+            if let Some(cid) = channel_id {
+                store.channel_screen_sharers.update(|map| {
+                    if let Some(list) = map.get_mut(&cid) {
+                        list.retain(|x| x.user.id != user_id);
+                        if list.is_empty() {
+                            map.remove(&cid);
+                        }
+                    }
+                });
+            }
             let in_scope = (channel_id.is_some()
                 && store.active_voice_channel.get_untracked() == channel_id)
                 || (conversation_id.is_some()

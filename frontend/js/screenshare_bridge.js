@@ -8,6 +8,37 @@ window.VoicesScreenShare = (function () {
     let remoteChangeCb = null;
     let localStoppedCb = null;
     let connectPromise = null;
+    let nativeCanvas = null;
+    let nativeStream = null;
+
+    function tauriInvoke(cmd, args) {
+        if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
+            return window.__TAURI__.core.invoke(cmd, args);
+        }
+        if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
+            return window.__TAURI_INTERNALS__.invoke(cmd, args);
+        }
+        return Promise.reject(new Error("Tauri API kullanılamıyor"));
+    }
+
+    function createTauriChannel(onMessage) {
+        if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.Channel) {
+            const ch = new window.__TAURI__.core.Channel();
+            ch.onmessage = onMessage;
+            return ch;
+        }
+        if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.transformCallback === "function") {
+            const id = window.__TAURI_INTERNALS__.transformCallback((msg) => {
+                if (typeof onMessage === "function") onMessage(msg);
+            });
+            return {
+                __TAURI_CHANNEL_MARKER__: true,
+                id,
+                toJSON: () => `__CHANNEL__:${id}`,
+            };
+        }
+        throw new Error("Tauri Channel kullanılamıyor");
+    }
 
     function clearEl(id) {
         const el = document.getElementById(id);
@@ -95,6 +126,16 @@ window.VoicesScreenShare = (function () {
     }
 
     async function stopShareInternal() {
+        try {
+            if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+                await tauriInvoke("stop_native_capture").catch(() => {});
+            }
+        } catch (_) {}
+        if (nativeStream) {
+            try { nativeStream.getTracks().forEach((tr) => tr.stop()); } catch (_) {}
+            nativeStream = null;
+        }
+        nativeCanvas = null;
         const t = localTrack;
         localTrack = null;
         if (t) {
@@ -109,6 +150,73 @@ window.VoicesScreenShare = (function () {
     }
 
     return {
+        listSources: async function () {
+            const list = await tauriInvoke("list_capture_sources");
+            return JSON.stringify(list || []);
+        },
+
+        startNativeShare: async function (appId, channelName, userId, token, sourceId, mode, onRemoteChange, onLocalStopped) {
+            if (typeof onRemoteChange === "function") {
+                remoteChangeCb = onRemoteChange;
+            }
+            if (typeof onLocalStopped === "function") {
+                localStoppedCb = onLocalStopped;
+            }
+
+            const AgoraRTC = window.AgoraRTC;
+            const c = await ensureJoined(appId, channelName, userId, token);
+            await stopShareInternal();
+
+            const canvas = document.createElement("canvas");
+            canvas.width = 1280;
+            canvas.height = 720;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#0b0d12";
+            ctx.fillRect(0, 0, 1280, 720);
+            nativeCanvas = canvas;
+
+            let decoding = false;
+            const channel = createTauriChannel(async (payload) => {
+                if (!nativeCanvas || decoding) return;
+                decoding = true;
+                try {
+                    const bytes = payload instanceof ArrayBuffer
+                        ? payload
+                        : (payload && payload.buffer ? payload.buffer : payload);
+                    const blob = new Blob([bytes], { type: "image/jpeg" });
+                    const bmp = await createImageBitmap(blob);
+                    if (nativeCanvas) {
+                        ctx.drawImage(bmp, 0, 0, 1280, 720);
+                    }
+                    bmp.close();
+                } catch (_) {
+                } finally {
+                    decoding = false;
+                }
+            });
+
+            await tauriInvoke("start_native_capture", {
+                sourceId,
+                onFrame: channel,
+            });
+
+            const stream = canvas.captureStream(30);
+            nativeStream = stream;
+            const mediaTrack = stream.getVideoTracks()[0];
+            if (!mediaTrack) {
+                throw new Error("Video akışı oluşturulamadı");
+            }
+
+            const isGame = mode === "game";
+            const track = AgoraRTC.createCustomVideoTrack({
+                mediaStreamTrack: mediaTrack,
+                optimizationMode: isGame ? "motion" : "detail",
+            });
+            localTrack = track;
+            await c.publish([track]);
+            return true;
+        },
+
         connectViewer: async function (appId, channelName, userId, token, onRemoteChange) {
             if (typeof onRemoteChange === "function") {
                 remoteChangeCb = onRemoteChange;
@@ -141,6 +249,7 @@ window.VoicesScreenShare = (function () {
                         bitrateMax: 2500,
                     },
                     optimizationMode: isGame ? "motion" : "detail",
+                    screenSourceType: isGame ? "window" : "screen",
                 },
                 "disable"
             );

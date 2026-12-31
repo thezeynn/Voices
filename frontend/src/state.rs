@@ -36,6 +36,15 @@ pub enum MainScreen {
     Notifications,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingMicAction {
+    VoiceChannel(Uuid),
+    DmCall {
+        conversation_id: Uuid,
+        is_accept: bool,
+    },
+}
+
 #[derive(Clone, Copy)]
 pub struct AppStore {
     pub current_user: RwSignal<Option<UserSummary>>,
@@ -75,6 +84,9 @@ pub struct AppStore {
     pub screen_sharing_active: RwSignal<bool>,
     pub screen_share_mode: RwSignal<String>,
     pub active_screen_sharers: RwSignal<Vec<ScreenShareParticipantDto>>,
+    pub channel_screen_sharers: RwSignal<HashMap<Uuid, Vec<ScreenShareParticipantDto>>>,
+    pub screen_share_modal: RwSignal<Option<(Option<Uuid>, Option<Uuid>)>>,
+    pub mic_permission_modal: RwSignal<Option<PendingMicAction>>,
     pub watching_screen_user: RwSignal<Option<Uuid>>,
     pub screen_remote_ready: RwSignal<u64>,
 }
@@ -118,6 +130,9 @@ impl AppStore {
             screen_sharing_active: RwSignal::new(false),
             screen_share_mode: RwSignal::new("desktop".to_string()),
             active_screen_sharers: RwSignal::new(vec![]),
+            channel_screen_sharers: RwSignal::new(HashMap::new()),
+            screen_share_modal: RwSignal::new(None),
+            mic_permission_modal: RwSignal::new(None),
             watching_screen_user: RwSignal::new(None),
             screen_remote_ready: RwSignal::new(0),
         }

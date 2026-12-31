@@ -19,7 +19,8 @@ pub mod websocket;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::http::{HeaderValue, Method};
+use axum::extract::State;
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use dashmap::DashMap;
@@ -150,11 +151,33 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn health_check() -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({
-        "status": "ok",
-        "service": "voices-backend",
-        "version": env!("CARGO_PKG_VERSION"),
-        "server_time": chrono::Utc::now()
-    }))
+async fn health_check(State(state): State<AppState>) -> (StatusCode, axum::Json<serde_json::Value>) {
+    match sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+    {
+        Ok(_) => (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ok",
+                "database": "ok",
+                "service": "voices-backend",
+                "version": env!("CARGO_PKG_VERSION"),
+                "server_time": chrono::Utc::now()
+            })),
+        ),
+        Err(err) => {
+            tracing::error!("Health check database query failed: {:?}", err);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({
+                    "status": "error",
+                    "database": "unavailable",
+                    "service": "voices-backend",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "server_time": chrono::Utc::now()
+                })),
+            )
+        }
+    }
 }

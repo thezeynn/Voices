@@ -454,6 +454,14 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
     }
 }
 
+fn has_mic_consent() -> bool {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item("voices_mic_consent").ok().flatten())
+        .map(|v| v == "granted")
+        .unwrap_or(false)
+}
+
 pub fn join_dm_call(store: AppStore, conversation_id: Uuid) {
     start_dm_call_inner(store, conversation_id, false);
 }
@@ -462,7 +470,16 @@ pub fn accept_dm_call(store: AppStore, conversation_id: Uuid) {
     start_dm_call_inner(store, conversation_id, true);
 }
 
-fn start_dm_call_inner(store: AppStore, conversation_id: Uuid, is_accept: bool) {
+pub fn start_dm_call_inner(store: AppStore, conversation_id: Uuid, is_accept: bool) {
+    if !has_mic_consent() {
+        store
+            .mic_permission_modal
+            .set(Some(crate::state::PendingMicAction::DmCall {
+                conversation_id,
+                is_accept,
+            }));
+        return;
+    }
     if store.active_dm_call.get_untracked() == Some(conversation_id) {
         return;
     }
@@ -575,6 +592,78 @@ pub fn cleanup_screen_share(
     }
     spawn_local(async move {
         let _ = voice_bridge::screenLeave().await;
+    });
+}
+
+pub fn start_native_screen_share(
+    store: AppStore,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+    source_id: String,
+    mode: String,
+) {
+    let mode_for_ws = mode.clone();
+    spawn_local(async move {
+        let token_res = if let Some(cid) = channel_id {
+            api::get_channel_screen_token(cid).await
+        } else if let Some(dm_id) = conversation_id {
+            api::get_dm_screen_token(dm_id).await
+        } else {
+            return;
+        };
+
+        let creds = match token_res {
+            Ok(c) => c,
+            Err(e) => {
+                store.show_toast(true, e);
+                return;
+            }
+        };
+
+        let remote_cb = Closure::<dyn FnMut(String, bool)>::new(move |_uid: String, _added: bool| {
+            store.screen_remote_ready.update(|v| *v = v.wrapping_add(1));
+        });
+        let remote_fn = remote_cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        remote_cb.forget();
+
+        let stopped_cb = Closure::<dyn FnMut()>::new(move || {
+            store.screen_sharing_active.set(false);
+            crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStop {
+                channel_id,
+                conversation_id,
+            });
+            store.show_toast(false, "Ekran paylaşımı sonlandırıldı");
+        });
+        let stopped_fn = stopped_cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        stopped_cb.forget();
+
+        match voice_bridge::screenStartNativeShare(
+            &creds.app_id,
+            &creds.channel_name,
+            &creds.user_id,
+            &creds.token,
+            &source_id,
+            &mode,
+            &remote_fn,
+            &stopped_fn,
+        )
+        .await
+        {
+            Ok(_) => {
+                store.screen_share_mode.set(mode);
+                store.screen_sharing_active.set(true);
+                crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStart {
+                    channel_id,
+                    conversation_id,
+                    mode: mode_for_ws,
+                });
+                store.show_toast(false, "Ekran paylaşımı başladı (720p · 30 FPS · Sadece Görüntü)");
+            }
+            Err(e) => {
+                store.screen_sharing_active.set(false);
+                store.show_toast(true, format!("Ekran paylaşımı başlatılamadı: {:?}", e));
+            }
+        }
     });
 }
 
@@ -718,6 +807,12 @@ pub fn join_voice_channel(
     channel_id: Uuid,
     error_signal: Option<RwSignal<Option<String>>>,
 ) {
+    if !has_mic_consent() {
+        store
+            .mic_permission_modal
+            .set(Some(crate::state::PendingMicAction::VoiceChannel(channel_id)));
+        return;
+    }
     if let Some(prev_id) = store.active_voice_channel.get_untracked() {
         if prev_id == channel_id {
             return;
@@ -831,7 +926,14 @@ pub fn join_voice_channel(
                         spawn_local(async move {
                             if let Ok(sharers) = api::list_channel_screen_sharers(channel_id).await {
                                 if store.active_voice_channel.get_untracked() == Some(channel_id) {
-                                    store.active_screen_sharers.set(sharers);
+                                    store.active_screen_sharers.set(sharers.clone());
+                                    store.channel_screen_sharers.update(|map| {
+                                        if sharers.is_empty() {
+                                            map.remove(&channel_id);
+                                        } else {
+                                            map.insert(channel_id, sharers);
+                                        }
+                                    });
                                 }
                             }
                         });
@@ -1130,18 +1232,11 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                     }.into_any()
                                 } else {
                                     view! {
-                                        <>
-                                            <button
-                                                class="btn btn-surface btn-sm"
-                                                title="Tam Masaüstü Paylaş (720p · 30 FPS · Sadece Görüntü)"
-                                                on:click=move |_| start_screen_share(store, Some(channel_id), None, "desktop".into())
-                                            >"Masaüstü Paylaş (720p)"</button>
-                                            <button
-                                                class="btn btn-surface btn-sm"
-                                                title="Oyun / Pencere Paylaş (720p · 30 FPS · Sadece Görüntü)"
-                                                on:click=move |_| start_screen_share(store, Some(channel_id), None, "game".into())
-                                            >"Oyun Paylaş (720p)"</button>
-                                        </>
+                                        <button
+                                            class="btn btn-primary btn-sm"
+                                            title="Ekran Paylaş (720p · 30 FPS · Sadece Görüntü)"
+                                            on:click=move |_| store.screen_share_modal.set(Some((Some(channel_id), None)))
+                                        >"Ekran Paylaş"</button>
                                     }.into_any()
                                 }}
                                 <button class="btn btn-danger btn-sm" on:click=leave>"Bağlantıyı Kes"</button>

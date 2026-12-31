@@ -6,11 +6,13 @@ pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, sqlx::Err
     let max_conns = std::env::var("DB_MAX_CONNECTIONS")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(8);
+        .unwrap_or(5);
 
     let pool = PgPoolOptions::new()
         .max_connections(max_conns)
         .min_connections(1)
+        .idle_timeout(Duration::from_secs(60))
+        .max_lifetime(Duration::from_secs(600))
         .acquire_timeout(Duration::from_secs(10))
         .connect(database_url)
         .await?;

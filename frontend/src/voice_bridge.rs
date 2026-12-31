@@ -130,6 +130,21 @@ extern "C" {
     pub fn stopMicTest();
 
     // Separate Screen Share bridge (720p / 30 FPS, Video-Only Agora account)
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = listSources, catch)]
+    pub async fn screenListSources() -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = startNativeShare, catch)]
+    pub async fn screenStartNativeShare(
+        app_id: &str,
+        channel_name: &str,
+        user_id: &str,
+        token: &str,
+        source_id: &str,
+        mode: &str,
+        on_remote_change: &js_sys::Function,
+        on_local_stopped: &js_sys::Function,
+    ) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = connectViewer, catch)]
     pub async fn screenConnectViewer(
         app_id: &str,

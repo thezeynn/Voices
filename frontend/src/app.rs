@@ -9,8 +9,8 @@ use crate::screens::chat_view::ChatView;
 use crate::screens::friends_screens::{FriendsView, UserSearchView};
 use crate::screens::groups_screens::{
     accept_dm_call, join_voice_channel, leave_dm_call, leave_voice_channel,
-    start_screen_share, stop_screen_share, GroupCreateView, GroupManageView, VoiceChannelView,
-    VoiceSettingsView,
+    start_dm_call_inner, start_native_screen_share, stop_screen_share, watch_screen_share,
+    GroupCreateView, GroupManageView, VoiceChannelView, VoiceSettingsView,
 };
 use crate::screens::settings_screens::{NotificationsView, ProfileView, SettingsView};
 use crate::state::{apply_theme, AppStore, MainScreen};
@@ -749,13 +749,48 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                             {(!ch_parts.is_empty()).then(|| view! {
                                                                 <div class="voice-tree-users">
                                                                     {ch_parts.into_iter().map(|vp| {
+                                                                        let vp_uid = vp.user.id;
                                                                         let init = vp.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
                                                                         let av = vp.user.avatar_url.map(|u| api::resolve_media_url(&u));
                                                                         let ring = if vp.is_speaking { "box-shadow: 0 0 0 2px var(--success);" } else { "" };
-                                                                        let show_timer = !(is_connecting_here && Some(vp.user.id) == me_id);
+                                                                        let show_timer = !(is_connecting_here && Some(vp_uid) == me_id);
                                                                         let joined_ms = vp.joined_at.timestamp_millis() + api::voice_clock_offset_ms();
+                                                                        let is_live = Memo::new(move |_| {
+                                                                            let in_map = store
+                                                                                .channel_screen_sharers
+                                                                                .get()
+                                                                                .get(&chid)
+                                                                                .map(|list| list.iter().any(|s| s.user.id == vp_uid))
+                                                                                .unwrap_or(false);
+                                                                            let self_live = store.active_voice_channel.get() == Some(chid)
+                                                                                && Some(vp_uid) == me_id
+                                                                                && store.screen_sharing_active.get();
+                                                                            in_map || self_live
+                                                                        });
                                                                         view! {
-                                                                            <div class="voice-tree-user">
+                                                                            <div
+                                                                                class="voice-tree-user"
+                                                                                style=move || if is_live.get() { "cursor:pointer;" } else { "" }
+                                                                                title=move || if is_live.get() { "Yayını izlemek için tıkla" } else { "" }
+                                                                                on:click=move |_| {
+                                                                                    if !is_live.get_untracked() {
+                                                                                        return;
+                                                                                    }
+                                                                                    if let Some(detail) = store.group_cache.get_untracked().get(&gid).cloned() {
+                                                                                        store.active_group.set(Some(detail));
+                                                                                    }
+                                                                                    store.main_screen.set(MainScreen::VoiceChannel {
+                                                                                        group_id: gid,
+                                                                                        channel_id: chid,
+                                                                                    });
+                                                                                    if store.active_voice_channel.get_untracked() != Some(chid) {
+                                                                                        join_voice_channel(store, chid, None);
+                                                                                    }
+                                                                                    if Some(vp_uid) != me_id {
+                                                                                        watch_screen_share(store, Some(chid), None, vp_uid);
+                                                                                    }
+                                                                                }
+                                                                            >
                                                                                 <div class="voice-tree-user-avatar" style=ring>
                                                                                     {match av {
                                                                                         Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
@@ -763,6 +798,11 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                                     }}
                                                                                 </div>
                                                                                 <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0;">{vp.user.display_name}</span>
+                                                                                {move || is_live.get().then(|| view! {
+                                                                                    <span style="background:rgba(242,63,67,0.22); color:#ff6469; border:1px solid rgba(242,63,67,0.5); font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; letter-spacing:0.4px; flex-shrink:0;">
+                                                                                        "CANLI"
+                                                                                    </span>
+                                                                                })}
                                                                                 {show_timer.then(|| view! {
                                                                                     <span class="voice-tree-timer">{move || format_voice_duration((now_ms.get() - joined_ms) / 1000)}</span>
                                                                                 })}
@@ -948,7 +988,7 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                         if store.screen_sharing_active.get_untracked() {
                                             stop_screen_share(store, Some(vc_id), None);
                                         } else {
-                                            start_screen_share(store, Some(vc_id), None, "desktop".into());
+                                            store.screen_share_modal.set(Some((Some(vc_id), None)));
                                         }
                                     }
                                 >
@@ -1684,6 +1724,206 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                 })}
                                 <button class="btn btn-primary" style="width:100%; margin-top:6px;" on:click=move |_| store.incoming_poke.set(None)>
                                     "Tamam"
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
+
+            // VOICES-THEMED SCREEN SHARE SETUP MODAL (Native Windows Source Picker)
+            {move || store.screen_share_modal.get().map(|(ch_id, conv_id)| {
+                #[derive(Clone, serde::Deserialize)]
+                struct CaptureSrc {
+                    id: String,
+                    kind: String,
+                    title: String,
+                    thumbnail: String,
+                }
+                let selected_mode = RwSignal::new("desktop".to_string());
+                let selected_source = RwSignal::new(Option::<String>::None);
+                let sources = RwSignal::new(Vec::<CaptureSrc>::new());
+                let loading_sources = RwSignal::new(true);
+
+                let reload_sources = move || {
+                    loading_sources.set(true);
+                    spawn_local(async move {
+                        if let Ok(val) = voice_bridge::screenListSources().await {
+                            if let Some(json_str) = val.as_string() {
+                                if let Ok(list) = serde_json::from_str::<Vec<CaptureSrc>>(&json_str) {
+                                    let first_match = list
+                                        .iter()
+                                        .find(|s| {
+                                            if selected_mode.get_untracked() == "game" {
+                                                s.kind == "window"
+                                            } else {
+                                                s.kind == "monitor"
+                                            }
+                                        })
+                                        .or_else(|| list.first())
+                                        .map(|s| s.id.clone());
+                                    let _ = selected_source.try_set(first_match);
+                                    let _ = sources.try_set(list);
+                                }
+                            }
+                        }
+                        let _ = loading_sources.try_set(false);
+                    });
+                };
+                reload_sources();
+
+                view! {
+                    <div class="modal-backdrop" on:click=move |_| store.screen_share_modal.set(None)>
+                        <div class="modal-card" style="max-width:560px;" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.6">
+                                        <rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/>
+                                        <path d="M5.5 14h5M8 11.5V14"/>
+                                    </svg>
+                                    <h3 style="margin:0;">"Ekran Paylaşımı"</h3>
+                                </div>
+                            </div>
+
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px;">
+                                <div style="display:flex; gap:8px;">
+                                    <button
+                                        type="button"
+                                        class=move || if selected_mode.get() == "desktop" { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                                        on:click=move |_| {
+                                            selected_mode.set("desktop".into());
+                                            let first = sources.get_untracked().into_iter().find(|s| s.kind == "monitor").map(|s| s.id);
+                                            selected_source.set(first);
+                                        }
+                                    >"Tam Masaüstü"</button>
+                                    <button
+                                        type="button"
+                                        class=move || if selected_mode.get() == "game" { "btn btn-primary btn-sm" } else { "btn btn-surface btn-sm" }
+                                        on:click=move |_| {
+                                            selected_mode.set("game".into());
+                                            let first = sources.get_untracked().into_iter().find(|s| s.kind == "window").map(|s| s.id);
+                                            selected_source.set(first);
+                                        }
+                                    >"Oyun / Pencere"</button>
+                                </div>
+                                <button type="button" class="btn btn-surface btn-sm" on:click=move |_| reload_sources()>
+                                    "Yenile"
+                                </button>
+                            </div>
+
+                            <div style="max-height:310px; overflow-y:auto; margin-bottom:14px;">
+                                {move || {
+                                    if loading_sources.get() {
+                                        return view! {
+                                            <div style="padding:28px; text-align:center; color:var(--text-secondary); font-size:13px;">
+                                                "Ekran ve pencereler yükleniyor..."
+                                            </div>
+                                        }.into_any();
+                                    }
+                                    let want_kind = if selected_mode.get() == "game" { "window" } else { "monitor" };
+                                    let filtered: Vec<_> = sources.get().into_iter().filter(|s| s.kind == want_kind).collect();
+                                    if filtered.is_empty() {
+                                        return view! {
+                                            <div style="padding:24px; text-align:center; color:var(--text-secondary); font-size:13px;">
+                                                "Bu kategoride paylaşılabilir kaynak bulunamadı."
+                                            </div>
+                                        }.into_any();
+                                    }
+                                    view! {
+                                        <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px;">
+                                            {filtered.into_iter().map(|src| {
+                                                let sid = src.id.clone();
+                                                let sid_click = src.id.clone();
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="card"
+                                                        style=move || {
+                                                            let active = selected_source.get().as_deref() == Some(sid.as_str());
+                                                            if active {
+                                                                "padding:8px; margin:0; text-align:left; cursor:pointer; border-color:var(--accent); background:var(--accent-soft);"
+                                                            } else {
+                                                                "padding:8px; margin:0; text-align:left; cursor:pointer;"
+                                                            }
+                                                        }
+                                                        on:click=move |_| selected_source.set(Some(sid_click.clone()))
+                                                    >
+                                                        <div style="width:100%; aspect-ratio:16/9; background:#0b0d12; border-radius:6px; overflow:hidden; margin-bottom:6px;">
+                                                            {(!src.thumbnail.is_empty()).then(|| view! {
+                                                                <img src=src.thumbnail.clone() alt="Önizleme" style="width:100%; height:100%; object-fit:cover; display:block;" />
+                                                            })}
+                                                        </div>
+                                                        <div style="font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                                            {src.title}
+                                                        </div>
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_any()
+                                }}
+                            </div>
+
+                            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                                <button type="button" class="btn btn-surface" on:click=move |_| store.screen_share_modal.set(None)>
+                                    "İptal"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn btn-primary"
+                                    disabled=move || selected_source.get().is_none()
+                                    on:click=move |_| {
+                                        let Some(src_id) = selected_source.get_untracked() else { return };
+                                        let mode = selected_mode.get_untracked();
+                                        store.screen_share_modal.set(None);
+                                        start_native_screen_share(store, ch_id, conv_id, src_id, mode);
+                                    }
+                                >
+                                    "Yayını Başlat"
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
+
+            // VOICES-THEMED MICROPHONE PERMISSION MODAL
+            {move || store.mic_permission_modal.get().map(|pending| {
+                view! {
+                    <div class="modal-backdrop" on:click=move |_| store.mic_permission_modal.set(None)>
+                        <div class="modal-card" style="max-width:400px;" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
+                            <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+                                <div style="width:36px; height:36px; border-radius:10px; background:var(--accent-soft); border:1px solid rgba(34,255,102,0.3); display:flex; align-items:center; justify-content:center; color:var(--accent); flex-shrink:0;">
+                                    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                        <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                        <path d="M3 8a5 5 0 0 0 10 0"/>
+                                        <path d="M8 13v2"/>
+                                    </svg>
+                                </div>
+                                <h3 style="margin:0;">"Mikrofon Erişimi"</h3>
+                            </div>
+                            <p style="font-size:13px; color:var(--text-secondary); line-height:1.5; margin-bottom:16px;">
+                                "Sesli kanallara ve aramalara katılabilmek için Voices'ın mikrofonuna erişmesine izin ver."
+                            </p>
+                            <div style="display:flex; justify-content:flex-end; gap:8px;">
+                                <button type="button" class="btn btn-surface" on:click=move |_| store.mic_permission_modal.set(None)>
+                                    "İptal"
+                                </button>
+                                <button type="button" class="btn btn-primary" on:click=move |_| {
+                                    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+                                        let _ = storage.set_item("voices_mic_consent", "granted");
+                                    }
+                                    store.mic_permission_modal.set(None);
+                                    match pending.clone() {
+                                        crate::state::PendingMicAction::VoiceChannel(cid) => {
+                                            join_voice_channel(store, cid, None);
+                                        }
+                                        crate::state::PendingMicAction::DmCall { conversation_id, is_accept } => {
+                                            start_dm_call_inner(store, conversation_id, is_accept);
+                                        }
+                                    }
+                                }>
+                                    "Mikrofona İzin Ver"
                                 </button>
                             </div>
                         </div>
