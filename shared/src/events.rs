@@ -33,6 +33,17 @@ pub enum WsEvent {
         target_user_id: Uuid,
         message: Option<String>,
     },
+    #[serde(rename = "screenshare.start")]
+    ScreenShareStart {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+        mode: String,
+    },
+    #[serde(rename = "screenshare.stop")]
+    ScreenShareStop {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+    },
 
     // Server -> Client: Messaging
     #[serde(rename = "message.created")]
@@ -143,5 +154,20 @@ pub enum WsEvent {
     UserPoked {
         from_user: UserSummary,
         message: Option<String>,
+    },
+
+    // Server -> Client: Screen Share
+    #[serde(rename = "screenshare.started")]
+    ScreenShareStarted {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+        user: UserSummary,
+        mode: String,
+    },
+    #[serde(rename = "screenshare.stopped")]
+    ScreenShareStopped {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+        user_id: Uuid,
     },
 }

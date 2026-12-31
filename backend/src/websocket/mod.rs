@@ -208,6 +208,30 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
                 }
             }
         }
+
+        // Clean up any active screen shares for this user
+        let mut stopped_scopes = Vec::new();
+        for mut entry in state.screen_sharers.iter_mut() {
+            let before = entry.value().len();
+            entry.value_mut().retain(|(uid, _)| *uid != user_id);
+            if entry.value().len() != before {
+                stopped_scopes.push(*entry.key());
+            }
+        }
+        state.screen_sharers.retain(|_, list| !list.is_empty());
+        for scope_id in stopped_scopes {
+            broadcast_screenshare_event(
+                &state,
+                Some(scope_id),
+                Some(scope_id),
+                &WsEvent::ScreenShareStopped {
+                    channel_id: Some(scope_id),
+                    conversation_id: Some(scope_id),
+                    user_id,
+                },
+            )
+            .await;
+        }
     }
 }
 
@@ -318,7 +342,95 @@ async fn handle_client_event(state: &AppState, user_id: Uuid, username: &str, ev
                 );
             }
         }
+        WsEvent::ScreenShareStart {
+            channel_id,
+            conversation_id,
+            mode,
+        } => {
+            let Some(scope_id) = channel_id.or(conversation_id) else {
+                return;
+            };
+            let clean_mode = if mode == "game" { "game" } else { "desktop" }.to_string();
+            {
+                let mut entry = state.screen_sharers.entry(scope_id).or_default();
+                entry.retain(|(uid, _)| *uid != user_id);
+                entry.push((user_id, clean_mode.clone()));
+            }
+            if let Ok(user) =
+                crate::users::repositories::get_user_summary(&state.db, user_id, false).await
+            {
+                broadcast_screenshare_event(
+                    state,
+                    channel_id,
+                    conversation_id,
+                    &WsEvent::ScreenShareStarted {
+                        channel_id,
+                        conversation_id,
+                        user,
+                        mode: clean_mode,
+                    },
+                )
+                .await;
+            }
+        }
+        WsEvent::ScreenShareStop {
+            channel_id,
+            conversation_id,
+        } => {
+            let Some(scope_id) = channel_id.or(conversation_id) else {
+                return;
+            };
+            if let Some(mut entry) = state.screen_sharers.get_mut(&scope_id) {
+                entry.retain(|(uid, _)| *uid != user_id);
+            }
+            state.screen_sharers.retain(|_, list| !list.is_empty());
+            broadcast_screenshare_event(
+                state,
+                channel_id,
+                conversation_id,
+                &WsEvent::ScreenShareStopped {
+                    channel_id,
+                    conversation_id,
+                    user_id,
+                },
+            )
+            .await;
+        }
         _ => {}
+    }
+}
+
+async fn broadcast_screenshare_event(
+    state: &AppState,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+    event: &WsEvent,
+) {
+    if let Some(cid) = channel_id {
+        if let Ok(group_id) =
+            sqlx::query_scalar::<_, Uuid>("SELECT group_id FROM channels WHERE id = $1")
+                .bind(cid)
+                .fetch_one(&state.db)
+                .await
+        {
+            if let Ok(members) =
+                crate::groups::repositories::list_group_member_ids(&state.db, group_id).await
+            {
+                state.ws_hub.send_to_users(&members, event);
+                return;
+            }
+        }
+    }
+    if let Some(conv_id) = conversation_id {
+        if let Ok(members) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT user_id FROM conversation_members WHERE conversation_id = $1",
+        )
+        .bind(conv_id)
+        .fetch_all(&state.db)
+        .await
+        {
+            state.ws_hub.send_to_users(&members, event);
+        }
     }
 }
 

@@ -11,6 +11,7 @@ pub mod messages;
 pub mod middleware;
 pub mod notifications;
 pub mod presence;
+pub mod screenshare;
 pub mod users;
 pub mod voice;
 pub mod websocket;
@@ -41,6 +42,8 @@ pub struct AppState {
     pub session_cache: Arc<DashMap<Uuid, (Uuid, Instant)>>,
     pub oauth_states: Arc<DashMap<String, Option<voices_shared::AuthResponse>>>,
     pub dm_calls: Arc<DashMap<Uuid, Uuid>>,
+    /// scope_id (channel_id or conversation_id) -> active screen sharers (user_id, mode)
+    pub screen_sharers: Arc<DashMap<Uuid, Vec<(Uuid, String)>>>,
 }
 
 impl AppState {
@@ -53,6 +56,7 @@ impl AppState {
             session_cache: Arc::new(DashMap::new()),
             oauth_states: Arc::new(DashMap::new()),
             dm_calls: Arc::new(DashMap::new()),
+            screen_sharers: Arc::new(DashMap::new()),
         }
     }
 }
@@ -129,6 +133,7 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/groups", groups::routes::router())
         .nest("/channels", channels::routes::router())
         .nest("/voice", voice::routes::router())
+        .nest("/screenshare", screenshare::routes::router())
         .nest("/files", files::routes::router())
         .nest("/notifications", notifications::routes::router())
         .nest("/presence", presence::routes::router());

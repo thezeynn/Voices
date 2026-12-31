@@ -128,4 +128,43 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
     pub fn stopMicTest();
+
+    // Separate Screen Share bridge (720p / 30 FPS, Video-Only Agora account)
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = connectViewer, catch)]
+    pub async fn screenConnectViewer(
+        app_id: &str,
+        channel_name: &str,
+        user_id: &str,
+        token: &str,
+        on_remote_change: &js_sys::Function,
+    ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = startShare, catch)]
+    pub async fn screenStartShare(
+        app_id: &str,
+        channel_name: &str,
+        user_id: &str,
+        token: &str,
+        mode: &str,
+        on_remote_change: &js_sys::Function,
+        on_local_stopped: &js_sys::Function,
+    ) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = stopShare, catch)]
+    pub async fn screenStopShare() -> Result<(), JsValue>;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = playRemoteVideo)]
+    pub fn screenPlayRemoteVideo(uid: &str, container_id: &str) -> bool;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = playLocalPreview)]
+    pub fn screenPlayLocalPreview(container_id: &str) -> bool;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = hasRemoteVideo)]
+    pub fn screenHasRemoteVideo(uid: &str) -> bool;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = toggleFullscreen)]
+    pub fn screenToggleFullscreen(container_id: &str);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = leave, catch)]
+    pub async fn screenLeave() -> Result<(), JsValue>;
 }

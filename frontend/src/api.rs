@@ -781,6 +781,39 @@ pub async fn leave_dm_call(conversation_id: Uuid) -> Result<(), String> {
     post_empty_res(&format!("/voice/dm/{conversation_id}/leave")).await
 }
 
+// --- Screen Share (Separate Agora Account) ---
+pub async fn get_channel_screen_token(
+    channel_id: Uuid,
+) -> Result<voices_shared::ScreenShareTokenResponse, String> {
+    post_json(
+        &format!("/screenshare/channels/{channel_id}/token"),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn list_channel_screen_sharers(
+    channel_id: Uuid,
+) -> Result<Vec<voices_shared::ScreenShareParticipantDto>, String> {
+    get_json(&format!("/screenshare/channels/{channel_id}/active")).await
+}
+
+pub async fn get_dm_screen_token(
+    conversation_id: Uuid,
+) -> Result<voices_shared::ScreenShareTokenResponse, String> {
+    post_json(
+        &format!("/screenshare/dm/{conversation_id}/token"),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn list_dm_screen_sharers(
+    conversation_id: Uuid,
+) -> Result<Vec<voices_shared::ScreenShareParticipantDto>, String> {
+    get_json(&format!("/screenshare/dm/{conversation_id}/active")).await
+}
+
 // --- Notifications & Presence ---
 pub async fn list_notifications() -> Result<Vec<NotificationDto>, String> {
     get_json("/notifications").await

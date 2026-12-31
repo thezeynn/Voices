@@ -358,6 +358,21 @@ pub struct UpdateVoiceStateRequest {
     pub is_speaking: Option<bool>,
 }
 
+// --- Screen Share ---
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenShareTokenResponse {
+    pub app_id: String,
+    pub channel_name: String,
+    pub user_id: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenShareParticipantDto {
+    pub user: UserSummary,
+    pub mode: String,
+}
+
 // --- Presence & Notifications & Settings ---
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdatePresenceRequest {

@@ -689,6 +689,42 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             crate::voice_bridge::requestAttention();
             store.incoming_poke.set(Some((from_user, message)));
         }
+        WsEvent::ScreenShareStarted {
+            channel_id,
+            conversation_id,
+            user,
+            mode,
+        } => {
+            let in_scope = (channel_id.is_some()
+                && store.active_voice_channel.get_untracked() == channel_id)
+                || (conversation_id.is_some()
+                    && store.active_dm_call.get_untracked() == conversation_id);
+            if in_scope {
+                let uid = user.id;
+                store.active_screen_sharers.update(|list| {
+                    list.retain(|x| x.user.id != uid);
+                    list.push(voices_shared::ScreenShareParticipantDto { user, mode });
+                });
+            }
+        }
+        WsEvent::ScreenShareStopped {
+            channel_id,
+            conversation_id,
+            user_id,
+        } => {
+            let in_scope = (channel_id.is_some()
+                && store.active_voice_channel.get_untracked() == channel_id)
+                || (conversation_id.is_some()
+                    && store.active_dm_call.get_untracked() == conversation_id);
+            if in_scope {
+                store.active_screen_sharers.update(|list| {
+                    list.retain(|x| x.user.id != user_id);
+                });
+                if store.watching_screen_user.get_untracked() == Some(user_id) {
+                    store.watching_screen_user.set(None);
+                }
+            }
+        }
         _ => {}
     }
 }

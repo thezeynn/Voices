@@ -3,8 +3,8 @@ use leptos::prelude::*;
 use uuid::Uuid;
 use voices_shared::{
     ConversationDto, FriendListResponse, GroupDetailDto, GroupDto, GroupInvitationDto,
-    JoinVoiceResponse, MessageDto, NotificationDto, UserSettingsDto, UserSummary,
-    VoiceParticipantDto,
+    JoinVoiceResponse, MessageDto, NotificationDto, ScreenShareParticipantDto, UserSettingsDto,
+    UserSummary, VoiceParticipantDto,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +70,13 @@ pub struct AppStore {
     pub voice_muted: RwSignal<bool>,
     pub voice_deafened: RwSignal<bool>,
     pub voice_status: RwSignal<String>,
+
+    // Screen Share State (Separate Agora video-only module)
+    pub screen_sharing_active: RwSignal<bool>,
+    pub screen_share_mode: RwSignal<String>,
+    pub active_screen_sharers: RwSignal<Vec<ScreenShareParticipantDto>>,
+    pub watching_screen_user: RwSignal<Option<Uuid>>,
+    pub screen_remote_ready: RwSignal<u64>,
 }
 
 impl AppStore {
@@ -108,6 +115,11 @@ impl AppStore {
             voice_muted: RwSignal::new(false),
             voice_deafened: RwSignal::new(false),
             voice_status: RwSignal::new("Bağlı değil".to_string()),
+            screen_sharing_active: RwSignal::new(false),
+            screen_share_mode: RwSignal::new("desktop".to_string()),
+            active_screen_sharers: RwSignal::new(vec![]),
+            watching_screen_user: RwSignal::new(None),
+            screen_remote_ready: RwSignal::new(0),
         }
     }
 

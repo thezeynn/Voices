@@ -9,7 +9,8 @@ use crate::screens::chat_view::ChatView;
 use crate::screens::friends_screens::{FriendsView, UserSearchView};
 use crate::screens::groups_screens::{
     accept_dm_call, join_voice_channel, leave_dm_call, leave_voice_channel,
-    GroupCreateView, GroupManageView, VoiceChannelView, VoiceSettingsView,
+    start_screen_share, stop_screen_share, GroupCreateView, GroupManageView, VoiceChannelView,
+    VoiceSettingsView,
 };
 use crate::screens::settings_screens::{NotificationsView, ProfileView, SettingsView};
 use crate::state::{apply_theme, AppStore, MainScreen};
@@ -939,6 +940,19 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                     }
                                 >
                                     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9V8a5 5 0 0 1 10 0v1"/><rect x="2" y="9" width="2.5" height="4" rx="1"/><rect x="11.5" y="9" width="2.5" height="4" rx="1"/></svg>
+                                </button>
+                                <button
+                                    class=move || if store.screen_sharing_active.get() { "icon-btn active" } else { "icon-btn" }
+                                    title=move || if store.screen_sharing_active.get() { "Ekran Paylaşımını Durdur" } else { "Ekran Paylaş (720p 30FPS)" }
+                                    on:click=move |_| {
+                                        if store.screen_sharing_active.get_untracked() {
+                                            stop_screen_share(store, Some(vc_id), None);
+                                        } else {
+                                            start_screen_share(store, Some(vc_id), None, "desktop".into());
+                                        }
+                                    }
+                                >
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/><path d="M5.5 14h5M8 11.5V14"/></svg>
                                 </button>
                                 <button
                                     class="icon-btn danger"

@@ -552,8 +552,160 @@ pub fn leave_dm_call(store: AppStore, conversation_id: Uuid) {
     store.voice_status.set("Bağlı değil".into());
     store.voice_muted.set(false);
     store.voice_deafened.set(false);
+    cleanup_screen_share(store, None, Some(conversation_id));
     spawn_local(async move {
         let _ = futures_util::join!(voice_bridge::leave(), api::leave_dm_call(conversation_id));
+    });
+}
+
+pub fn cleanup_screen_share(
+    store: AppStore,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+) {
+    let was_sharing = store.screen_sharing_active.get_untracked();
+    store.screen_sharing_active.set(false);
+    store.active_screen_sharers.set(vec![]);
+    store.watching_screen_user.set(None);
+    if was_sharing {
+        crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStop {
+            channel_id,
+            conversation_id,
+        });
+    }
+    spawn_local(async move {
+        let _ = voice_bridge::screenLeave().await;
+    });
+}
+
+pub fn start_screen_share(
+    store: AppStore,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+    mode: String,
+) {
+    let mode_for_ws = mode.clone();
+    spawn_local(async move {
+        let token_res = if let Some(cid) = channel_id {
+            api::get_channel_screen_token(cid).await
+        } else if let Some(dm_id) = conversation_id {
+            api::get_dm_screen_token(dm_id).await
+        } else {
+            return;
+        };
+
+        let creds = match token_res {
+            Ok(c) => c,
+            Err(e) => {
+                store.show_toast(true, e);
+                return;
+            }
+        };
+
+        let remote_cb = Closure::<dyn FnMut(String, bool)>::new(move |_uid: String, _added: bool| {
+            store.screen_remote_ready.update(|v| *v = v.wrapping_add(1));
+        });
+        let remote_fn = remote_cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        remote_cb.forget();
+
+        let stopped_cb = Closure::<dyn FnMut()>::new(move || {
+            store.screen_sharing_active.set(false);
+            crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStop {
+                channel_id,
+                conversation_id,
+            });
+            store.show_toast(false, "Ekran paylaşımı sonlandırıldı");
+        });
+        let stopped_fn = stopped_cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        stopped_cb.forget();
+
+        match voice_bridge::screenStartShare(
+            &creds.app_id,
+            &creds.channel_name,
+            &creds.user_id,
+            &creds.token,
+            &mode,
+            &remote_fn,
+            &stopped_fn,
+        )
+        .await
+        {
+            Ok(_) => {
+                store.screen_share_mode.set(mode);
+                store.screen_sharing_active.set(true);
+                crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStart {
+                    channel_id,
+                    conversation_id,
+                    mode: mode_for_ws,
+                });
+                store.show_toast(false, "Ekran paylaşımı başladı (720p · 30 FPS · Sadece Görüntü)");
+            }
+            Err(e) => {
+                store.screen_sharing_active.set(false);
+                store.show_toast(true, format!("Ekran paylaşımı başlatılamadı: {:?}", e));
+            }
+        }
+    });
+}
+
+pub fn stop_screen_share(
+    store: AppStore,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+) {
+    store.screen_sharing_active.set(false);
+    crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStop {
+        channel_id,
+        conversation_id,
+    });
+    spawn_local(async move {
+        let _ = voice_bridge::screenStopShare().await;
+    });
+}
+
+pub fn watch_screen_share(
+    store: AppStore,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+    target_user_id: Uuid,
+) {
+    store.watching_screen_user.set(Some(target_user_id));
+    spawn_local(async move {
+        let token_res = if let Some(cid) = channel_id {
+            api::get_channel_screen_token(cid).await
+        } else if let Some(dm_id) = conversation_id {
+            api::get_dm_screen_token(dm_id).await
+        } else {
+            return;
+        };
+
+        let creds = match token_res {
+            Ok(c) => c,
+            Err(e) => {
+                store.show_toast(true, e);
+                return;
+            }
+        };
+
+        let remote_cb = Closure::<dyn FnMut(String, bool)>::new(move |_uid: String, _added: bool| {
+            store.screen_remote_ready.update(|v| *v = v.wrapping_add(1));
+        });
+        let remote_fn = remote_cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        remote_cb.forget();
+
+        if let Err(e) = voice_bridge::screenConnectViewer(
+            &creds.app_id,
+            &creds.channel_name,
+            &creds.user_id,
+            &creds.token,
+            &remote_fn,
+        )
+        .await
+        {
+            store.show_toast(true, format!("Ekran yayınına bağlanılamadı: {:?}", e));
+        } else {
+            store.screen_remote_ready.update(|v| *v = v.wrapping_add(1));
+        }
     });
 }
 
@@ -676,6 +828,13 @@ pub fn join_voice_channel(
                 match join_res {
                     Ok(_) => {
                         store.voice_status.set("Bağlandı".into());
+                        spawn_local(async move {
+                            if let Ok(sharers) = api::list_channel_screen_sharers(channel_id).await {
+                                if store.active_voice_channel.get_untracked() == Some(channel_id) {
+                                    store.active_screen_sharers.set(sharers);
+                                }
+                            }
+                        });
                         if let Some(me) = store.current_user.get_untracked() {
                             if let Some(now_server_dt) = chrono::DateTime::from_timestamp_millis(
                                 js_sys::Date::now() as i64 - api::voice_clock_offset_ms(),
@@ -750,6 +909,7 @@ pub fn leave_voice_channel(store: AppStore, channel_id: Uuid) {
     store.voice_muted.set(false);
     store.voice_deafened.set(false);
     store.right_sidebar_open.set(false);
+    cleanup_screen_share(store, Some(channel_id), None);
     spawn_local(async move {
         let _ = futures_util::join!(voice_bridge::leave(), api::leave_voice(channel_id));
     });
@@ -952,7 +1112,7 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                         {move || format!("Durum: {}", store.voice_status.get())}
                     </div>
                 </div>
-                <div style="display:flex; gap:8px;">
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
                     {move || if store.active_voice_channel.get() == Some(channel_id) {
                         view! {
                             <>
@@ -962,6 +1122,28 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                 <button class="btn btn-surface btn-sm" on:click=toggle_deafen>
                                     {move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }}
                                 </button>
+                                {move || if store.screen_sharing_active.get() {
+                                    view! {
+                                        <button class="btn btn-danger btn-sm" on:click=move |_| stop_screen_share(store, Some(channel_id), None)>
+                                            "Paylaşımı Durdur"
+                                        </button>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <>
+                                            <button
+                                                class="btn btn-surface btn-sm"
+                                                title="Tam Masaüstü Paylaş (720p · 30 FPS · Sadece Görüntü)"
+                                                on:click=move |_| start_screen_share(store, Some(channel_id), None, "desktop".into())
+                                            >"Masaüstü Paylaş (720p)"</button>
+                                            <button
+                                                class="btn btn-surface btn-sm"
+                                                title="Oyun / Pencere Paylaş (720p · 30 FPS · Sadece Görüntü)"
+                                                on:click=move |_| start_screen_share(store, Some(channel_id), None, "game".into())
+                                            >"Oyun Paylaş (720p)"</button>
+                                        </>
+                                    }.into_any()
+                                }}
                                 <button class="btn btn-danger btn-sm" on:click=leave>"Bağlantıyı Kes"</button>
                             </>
                         }.into_any()
@@ -972,6 +1154,95 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                     }}
                 </div>
             </div>
+
+            {move || {
+                let sharers = store.active_screen_sharers.get();
+                let is_sharing = store.screen_sharing_active.get();
+                let watching = store.watching_screen_user.get();
+                let _tick = store.screen_remote_ready.get();
+                let me_id = store.current_user.get_untracked().map(|u| u.id);
+
+                if !is_sharing && sharers.is_empty() && watching.is_none() {
+                    return view! { <></> }.into_any();
+                }
+
+                // Trigger video attach on next microtask after DOM renders
+                if let Some(w_uid) = watching {
+                    let uid_s = w_uid.to_string();
+                    spawn_local(async move {
+                        gloo_timers::future::TimeoutFuture::new(30).await;
+                        let _ = voice_bridge::screenPlayRemoteVideo(&uid_s, "voices-screen-player");
+                    });
+                } else if is_sharing {
+                    spawn_local(async move {
+                        gloo_timers::future::TimeoutFuture::new(30).await;
+                        let _ = voice_bridge::screenPlayLocalPreview("voices-screen-player");
+                    });
+                }
+
+                view! {
+                    <div class="card">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <strong>"Ekran Paylaşımı"</strong>
+                                <span style="font-size:11px; color:var(--text-secondary); background:var(--bg-elevated, rgba(255,255,255,0.06)); padding:2px 7px; border-radius:4px;">
+                                    "720p · 30 FPS · Sadece Görüntü"
+                                </span>
+                            </div>
+                            {(watching.is_some() || is_sharing).then(|| view! {
+                                <div style="display:flex; gap:6px;">
+                                    <button class="btn btn-surface btn-sm" on:click=move |_| voice_bridge::screenToggleFullscreen("voices-screen-player")>
+                                        "Tam Ekran"
+                                    </button>
+                                    {watching.is_some().then(|| view! {
+                                        <button class="btn btn-surface btn-sm" on:click=move |_| store.watching_screen_user.set(None)>
+                                            "İzlemeyi Durdur"
+                                        </button>
+                                    })}
+                                </div>
+                            })}
+                        </div>
+
+                        {(!sharers.is_empty()).then(|| view! {
+                            <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px;">
+                                {sharers.into_iter().map(|s| {
+                                    let sid = s.user.id;
+                                    let is_self = Some(sid) == me_id;
+                                    let is_watching_this = watching == Some(sid);
+                                    let mode_label = if s.mode == "game" { "Oyun / Pencere" } else { "Tam Masaüstü" };
+                                    view! {
+                                        <div class="list-row" style="padding:7px 10px;">
+                                            <div style="display:flex; align-items:center; gap:8px;">
+                                                <span class="status-dot status-online"></span>
+                                                <strong>{s.user.display_name}</strong>
+                                                <span style="font-size:11.5px; color:var(--text-secondary);">{mode_label}</span>
+                                            </div>
+                                            {if is_self {
+                                                view! { <span style="font-size:11.5px; color:var(--success);">"Paylaşıyorsun"</span> }.into_any()
+                                            } else if is_watching_this {
+                                                view! {
+                                                    <button class="btn btn-surface btn-sm" on:click=move |_| store.watching_screen_user.set(None)>"İzlemeyi Bırak"</button>
+                                                }.into_any()
+                                            } else {
+                                                view! {
+                                                    <button class="btn btn-primary btn-sm" on:click=move |_| watch_screen_share(store, Some(channel_id), None, sid)>"Yayını İzle"</button>
+                                                }.into_any()
+                                            }}
+                                        </div>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        })}
+
+                        {(watching.is_some() || is_sharing).then(|| view! {
+                            <div
+                                id="voices-screen-player"
+                                style="width:100%; aspect-ratio:16/9; max-height:440px; background:#0b0d12; border-radius:8px; overflow:hidden; border:1px solid var(--border);"
+                            ></div>
+                        })}
+                    </div>
+                }.into_any()
+            }}
 
             <div class="card">
                 <h3 style="margin-bottom:10px;">"Bağlı Katılımcılar"</h3>
