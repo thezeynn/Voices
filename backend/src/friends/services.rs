@@ -139,11 +139,11 @@ pub async fn accept_friend_request(
 }
 
 pub async fn reject_friend_request(
-    db: &PgPool,
+    state: &AppState,
     user_id: Uuid,
     request_id: Uuid,
 ) -> AppResult<()> {
-    let (_sender_id, receiver_id, status) = repositories::get_request_participants(db, request_id).await?;
+    let (sender_id, receiver_id, status) = repositories::get_request_participants(&state.db, request_id).await?;
     if receiver_id != user_id {
         return Err(AppError::Forbidden(
             "Only the recipient can reject a friend request".into(),
@@ -152,15 +152,19 @@ pub async fn reject_friend_request(
     if status != "pending" {
         return Err(AppError::BadRequest("Friend request is no longer pending".into()));
     }
-    repositories::update_request_status(db, request_id, "rejected").await
+    repositories::update_request_status(&state.db, request_id, "rejected").await?;
+    let ev = WsEvent::FriendRequestRemoved { request_id };
+    state.ws_hub.send_to_user(sender_id, &ev);
+    state.ws_hub.send_to_user(receiver_id, &ev);
+    Ok(())
 }
 
 pub async fn cancel_friend_request(
-    db: &PgPool,
+    state: &AppState,
     user_id: Uuid,
     request_id: Uuid,
 ) -> AppResult<()> {
-    let (sender_id, _receiver_id, status) = repositories::get_request_participants(db, request_id).await?;
+    let (sender_id, receiver_id, status) = repositories::get_request_participants(&state.db, request_id).await?;
     if sender_id != user_id {
         return Err(AppError::Forbidden(
             "Only the sender can cancel a friend request".into(),
@@ -169,10 +173,14 @@ pub async fn cancel_friend_request(
     if status != "pending" {
         return Err(AppError::BadRequest("Friend request is no longer pending".into()));
     }
-    repositories::update_request_status(db, request_id, "cancelled").await
+    repositories::update_request_status(&state.db, request_id, "cancelled").await?;
+    let ev = WsEvent::FriendRequestRemoved { request_id };
+    state.ws_hub.send_to_user(sender_id, &ev);
+    state.ws_hub.send_to_user(receiver_id, &ev);
+    Ok(())
 }
 
-pub async fn remove_friend(db: &PgPool, user_id: Uuid, target_id: Uuid) -> AppResult<()> {
+pub async fn remove_friend(state: &AppState, user_id: Uuid, target_id: Uuid) -> AppResult<()> {
     let (a, b) = if user_id < target_id {
         (user_id, target_id)
     } else {
@@ -181,12 +189,18 @@ pub async fn remove_friend(db: &PgPool, user_id: Uuid, target_id: Uuid) -> AppRe
     sqlx::query("DELETE FROM friendships WHERE user_a_id = $1 AND user_b_id = $2")
         .bind(a)
         .bind(b)
-        .execute(db)
+        .execute(&state.db)
         .await?;
+    state
+        .ws_hub
+        .send_to_user(user_id, &WsEvent::FriendRemoved { user_id: target_id });
+    state
+        .ws_hub
+        .send_to_user(target_id, &WsEvent::FriendRemoved { user_id });
     Ok(())
 }
 
-pub async fn block_user(db: &PgPool, blocker_id: Uuid, target_id: Uuid) -> AppResult<()> {
+pub async fn block_user(state: &AppState, blocker_id: Uuid, target_id: Uuid) -> AppResult<()> {
     if blocker_id == target_id {
         return Err(AppError::BadRequest("Cannot block yourself".into()));
     }
@@ -195,7 +209,7 @@ pub async fn block_user(db: &PgPool, blocker_id: Uuid, target_id: Uuid) -> AppRe
     } else {
         (target_id, blocker_id)
     };
-    let mut tx = db.begin().await?;
+    let mut tx = state.db.begin().await?;
     sqlx::query("DELETE FROM friendships WHERE user_a_id = $1 AND user_b_id = $2")
         .bind(a)
         .bind(b)
@@ -216,6 +230,12 @@ pub async fn block_user(db: &PgPool, blocker_id: Uuid, target_id: Uuid) -> AppRe
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    state
+        .ws_hub
+        .send_to_user(blocker_id, &WsEvent::FriendRemoved { user_id: target_id });
+    state
+        .ws_hub
+        .send_to_user(target_id, &WsEvent::FriendRemoved { user_id: blocker_id });
     Ok(())
 }
 

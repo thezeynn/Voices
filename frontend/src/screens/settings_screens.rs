@@ -311,7 +311,7 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                                 } />
                         </label>
                         <label class="list-row">
-                            <span>"Bahsetmeler (@etiket)"</span>
+                            <span>"Bahsetmeler (@etiket · Sesli & Görev Çubuğu Uyarısı)"</span>
                             <input type="checkbox"
                                 prop:checked=move || store.settings.get().map(|s| s.notify_mentions).unwrap_or(false)
                                 on:change=move |ev| {
@@ -418,11 +418,13 @@ pub fn NotificationsView(store: AppStore) -> impl IntoView {
         <div class="center-header">
             <strong>"Bildirimler"</strong>
             <button class="btn btn-surface btn-sm" on:click=move |_| {
+                store.notifications.update(|list| {
+                    for n in list.iter_mut() {
+                        n.is_read = true;
+                    }
+                });
                 spawn_local(async move {
                     let _ = api::mark_all_notifications_read().await;
-                    if let Ok(list) = api::list_notifications().await {
-                        store.notifications.set(list);
-                    }
                 });
             }>"Tümünü Okundu İşaretle"</button>
         </div>
@@ -446,29 +448,35 @@ pub fn NotificationsView(store: AppStore) -> impl IntoView {
                                     <div style="display:flex; gap:6px;">
                                         <button class="btn btn-success btn-sm" on:click=move |_| {
                                             let gn = gname.clone();
+                                            store.group_invitations.update(|l| l.retain(|x| x.id != inv_id));
+                                            store.show_toast(false, format!("'{}' grubuna katıldın.", gn));
                                             spawn_local(async move {
                                                 match api::accept_group_invitation(inv_id).await {
                                                     Ok(group) => {
-                                                        store.group_invitations.update(|l| l.retain(|x| x.id != inv_id));
                                                         store.groups.update(|gs| {
                                                             if !gs.iter().any(|g| g.id == group.id) {
                                                                 gs.push(group);
                                                             }
                                                         });
-                                                        store.show_toast(false, format!("'{}' grubuna katıldın.", gn));
                                                     }
-                                                    Err(e) => store.show_toast(true, e),
+                                                    Err(e) => {
+                                                        store.show_toast(true, e);
+                                                        if let Ok(invs) = api::list_group_invitations().await {
+                                                            store.group_invitations.set(invs);
+                                                        }
+                                                    }
                                                 }
                                             });
                                         }>"Kabul Et"</button>
                                         <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                            store.group_invitations.update(|l| l.retain(|x| x.id != inv_id));
+                                            store.show_toast(false, "Grup daveti reddedildi.");
                                             spawn_local(async move {
-                                                match api::reject_group_invitation(inv_id).await {
-                                                    Ok(_) => {
-                                                        store.group_invitations.update(|l| l.retain(|x| x.id != inv_id));
-                                                        store.show_toast(false, "Grup daveti reddedildi.");
+                                                if let Err(e) = api::reject_group_invitation(inv_id).await {
+                                                    store.show_toast(true, e);
+                                                    if let Ok(invs) = api::list_group_invitations().await {
+                                                        store.group_invitations.set(invs);
                                                     }
-                                                    Err(e) => store.show_toast(true, e),
                                                 }
                                             });
                                         }>"Reddet"</button>

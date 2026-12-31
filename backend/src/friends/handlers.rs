@@ -40,7 +40,7 @@ pub async fn reject_request(
     auth: AuthUser,
     Path(request_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    services::reject_friend_request(&state.db, auth.user_id, request_id).await?;
+    services::reject_friend_request(&state, auth.user_id, request_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -49,7 +49,7 @@ pub async fn cancel_request(
     auth: AuthUser,
     Path(request_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    services::cancel_friend_request(&state.db, auth.user_id, request_id).await?;
+    services::cancel_friend_request(&state, auth.user_id, request_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -58,7 +58,7 @@ pub async fn remove_friend(
     auth: AuthUser,
     Path(user_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    services::remove_friend(&state.db, auth.user_id, user_id).await?;
+    services::remove_friend(&state, auth.user_id, user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -67,7 +67,7 @@ pub async fn block_user(
     auth: AuthUser,
     Path(user_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    services::block_user(&state.db, auth.user_id, user_id).await?;
+    services::block_user(&state, auth.user_id, user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

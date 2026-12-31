@@ -12,6 +12,12 @@ extern "C" {
     pub fn close();
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
+    pub fn requestAttention();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
+    pub fn playMention();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
     pub fn startDragging();
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
@@ -22,6 +28,12 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesUI"])]
     pub fn scrollToBottom(el: &web_sys::Element);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesUI"])]
+    pub fn scrollToBottomIfNear(el: &web_sys::Element);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesUI"])]
+    pub fn isScrolledUp(el: &web_sys::Element) -> bool;
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesUI"])]
     pub fn downloadFile(url: &str, file_name: &str);

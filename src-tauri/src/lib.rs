@@ -20,6 +20,13 @@ fn win_close(window: tauri::Window) {
 }
 
 #[tauri::command]
+fn win_request_attention(window: tauri::Window) {
+    if !window.is_focused().unwrap_or(true) {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+}
+
+#[tauri::command]
 fn win_start_dragging(window: tauri::Window) {
     let _ = window.start_dragging();
 }
@@ -101,6 +108,7 @@ pub fn run() {
             win_minimize,
             win_toggle_maximize,
             win_close,
+            win_request_attention,
             win_start_dragging,
             win_start_resize,
             open_external

@@ -30,6 +30,17 @@ pub const WS_BASE: &str = match option_env!("VOICES_WS_BASE") {
 thread_local! {
     static CLOCK_OFFSET_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     static CLOCK_CALIBRATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static VOICE_CLOCK_OFFSET_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn calibrate_voice_clock(server_joined_at: chrono::DateTime<chrono::Utc>) {
+    let client_ms = js_sys::Date::now() as i64;
+    let offset = client_ms - server_joined_at.timestamp_millis();
+    VOICE_CLOCK_OFFSET_MS.with(|c| c.set(Some(offset)));
+}
+
+pub fn voice_clock_offset_ms() -> i64 {
+    VOICE_CLOCK_OFFSET_MS.with(|c| c.get()).unwrap_or_else(clock_offset_ms)
 }
 
 pub fn adjust_clock_offset(server_dt: chrono::DateTime<chrono::Utc>) {
@@ -99,6 +110,26 @@ pub fn has_saved_session() -> bool {
     get_access_token().is_some() || get_refresh_token().is_some()
 }
 
+fn translate_error(msg: &str) -> String {
+    match msg.trim() {
+        "Invalid credentials" => "Kullanıcı adı veya şifre hatalı.".into(),
+        "Passwords do not match" => "Şifreler eşleşmiyor.".into(),
+        "Username is already taken" => "Bu kullanıcı adı zaten alınmış.".into(),
+        "Email is already registered" => "Bu e-posta adresi zaten kayıtlı.".into(),
+        "Channel not found" => "Kanal bulunamadı.".into(),
+        "Conversation not found" => "Sohbet bulunamadı.".into(),
+        "Peer not found in conversation" => "Sohbet katılımcısı bulunamadı.".into(),
+        "User not found" => "Kullanıcı bulunamadı.".into(),
+        "Group not found" => "Grup bulunamadı.".into(),
+        "Already friends" => "Zaten arkadaşsınız.".into(),
+        "Friend request already sent" => "Arkadaşlık isteği zaten gönderildi.".into(),
+        "Invalid or expired refresh token" => "Oturum süresi doldu, lütfen tekrar giriş yapın.".into(),
+        "Unauthorized" => "Bu işlem için yetkiniz yok.".into(),
+        "Forbidden" => "Bu işlem için izniniz yok.".into(),
+        other => other.to_string(),
+    }
+}
+
 async fn parse_response<T: DeserializeOwned>(resp: gloo_net::http::Response) -> Result<T, String> {
     if resp.ok() {
         resp.json::<T>()
@@ -107,7 +138,7 @@ async fn parse_response<T: DeserializeOwned>(resp: gloo_net::http::Response) -> 
     } else if resp.status() == 401 {
         Err("Oturum süresi doldu, lütfen tekrar giriş yapın.".into())
     } else if let Ok(err) = resp.json::<ApiErrorResponse>().await {
-        Err(err.message)
+        Err(translate_error(&err.message))
     } else {
         Err(format!("İstek başarısız (durum {})", resp.status()))
     }
@@ -119,7 +150,7 @@ async fn parse_empty(resp: gloo_net::http::Response) -> Result<(), String> {
     } else if resp.status() == 401 {
         Err("Oturum süresi doldu, lütfen tekrar giriş yapın.".into())
     } else if let Ok(err) = resp.json::<ApiErrorResponse>().await {
-        Err(err.message)
+        Err(translate_error(&err.message))
     } else {
         Err(format!("İstek başarısız (durum {})", resp.status()))
     }
@@ -157,8 +188,68 @@ async fn try_refresh_token_detailed() -> RefreshOutcome {
     }
 }
 
+#[derive(Default)]
+struct RefreshGate {
+    in_flight: bool,
+    last_ok: bool,
+    waiters: Vec<std::task::Waker>,
+}
+
+thread_local! {
+    static REFRESH_GATE: std::cell::RefCell<RefreshGate> = const {
+        std::cell::RefCell::new(RefreshGate {
+            in_flight: false,
+            last_ok: false,
+            waiters: Vec::new(),
+        })
+    };
+}
+
+struct WaitRefresh;
+
+impl std::future::Future for WaitRefresh {
+    type Output = bool;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        REFRESH_GATE.with(|g| {
+            let mut gate = g.borrow_mut();
+            if !gate.in_flight {
+                std::task::Poll::Ready(gate.last_ok)
+            } else {
+                gate.waiters.push(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+    }
+}
+
 pub async fn try_refresh_token() -> bool {
-    matches!(try_refresh_token_detailed().await, RefreshOutcome::Refreshed)
+    let already_running = REFRESH_GATE.with(|g| {
+        let mut gate = g.borrow_mut();
+        if gate.in_flight {
+            true
+        } else {
+            gate.in_flight = true;
+            false
+        }
+    });
+    if already_running {
+        return WaitRefresh.await;
+    }
+
+    let ok = matches!(try_refresh_token_detailed().await, RefreshOutcome::Refreshed);
+    REFRESH_GATE.with(|g| {
+        let mut gate = g.borrow_mut();
+        gate.in_flight = false;
+        gate.last_ok = ok;
+        for w in gate.waiters.drain(..) {
+            w.wake();
+        }
+    });
+    ok
 }
 
 /// Restores an existing session on app startup.

@@ -13,6 +13,7 @@ window.VoicesWindow = (function () {
         minimize: () => invoke("win_minimize"),
         toggleMaximize: () => invoke("win_toggle_maximize"),
         close: () => invoke("win_close"),
+        requestAttention: () => invoke("win_request_attention"),
         startDragging: () => invoke("win_start_dragging"),
         startResize: (direction) => invoke("win_start_resize", { direction }),
         openExternal: (url) => {
@@ -40,13 +41,25 @@ document.addEventListener("keydown", function (e) {
 window.VoicesUI = {
     scrollToBottom: function (el) {
         if (!el) return;
-        const jump = () => {
+        el.scrollTop = el.scrollHeight;
+    },
+    scrollToBottomIfNear: function (el) {
+        if (!el) return;
+        const isColReverse = getComputedStyle(el).flexDirection === "column-reverse";
+        const distFromBottom = isColReverse
+            ? Math.abs(el.scrollTop)
+            : (el.scrollHeight - el.scrollTop - el.clientHeight);
+        if (distFromBottom < 140) {
             el.scrollTop = el.scrollHeight;
-        };
-        jump();
-        requestAnimationFrame(jump);
-        setTimeout(jump, 40);
-        setTimeout(jump, 150);
+        }
+    },
+    isScrolledUp: function (el) {
+        if (!el) return false;
+        const isColReverse = getComputedStyle(el).flexDirection === "column-reverse";
+        const distFromBottom = isColReverse
+            ? Math.abs(el.scrollTop)
+            : (el.scrollHeight - el.scrollTop - el.clientHeight);
+        return distFromBottom > 180;
     },
     downloadFile: async function (url, fileName) {
         try {
@@ -122,6 +135,10 @@ window.VoicesAudioFX = (function () {
         playUndeafen: function () {
             tone(440.0, 0.0, 0.09, 0.12);
             tone(660.0, 0.07, 0.14, 0.14);
+        },
+        playMention: function () {
+            tone(783.99, 0.0, 0.11, 0.15);
+            tone(1046.50, 0.09, 0.18, 0.16);
         },
     };
 })();

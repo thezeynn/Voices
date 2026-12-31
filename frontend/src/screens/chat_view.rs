@@ -36,7 +36,26 @@ pub fn format_local_date(dt: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-fn push_text_with_mentions(text: &str, my_username: Option<&str>, parts: &mut Vec<AnyView>) {
+pub fn format_local_short_date(dt: chrono::DateTime<chrono::Utc>) -> String {
+    let adjusted_ms = dt.timestamp_millis() + api::clock_offset_ms();
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(adjusted_ms as f64));
+    let now = js_sys::Date::new_0();
+    let same_day = d.get_full_year() == now.get_full_year()
+        && d.get_month() == now.get_month()
+        && d.get_date() == now.get_date();
+    if same_day {
+        "Bugün".to_string()
+    } else {
+        format!("{:02}/{:02}", d.get_date(), d.get_month() + 1)
+    }
+}
+
+fn push_text_with_mentions(
+    text: &str,
+    my_username: Option<&str>,
+    on_mention: Callback<String>,
+    parts: &mut Vec<AnyView>,
+) {
     let bytes = text.as_bytes();
     let mut last = 0;
     let mut i = 0;
@@ -57,7 +76,13 @@ fn push_text_with_mentions(text: &str, my_username: Option<&str>, parts: &mut Ve
                     .unwrap_or(false);
                 let cls = if is_me { "mention-tag mine" } else { "mention-tag" };
                 let label = format!("@{clean}");
-                parts.push(view! { <span class=cls>{label}</span> }.into_any());
+                let uname = clean.to_string();
+                parts.push(view! {
+                    <span class=cls on:click=move |ev: web_sys::MouseEvent| {
+                        ev.stop_propagation();
+                        on_mention.run(uname.clone());
+                    }>{label}</span>
+                }.into_any());
                 i += 1 + clean.len();
                 last = i;
                 continue;
@@ -93,7 +118,11 @@ fn extract_active_mention(text: &str) -> Option<(usize, String)> {
     Some((at_pos, query.to_string()))
 }
 
-fn render_message_content(content: &str, my_username: Option<&str>) -> impl IntoView {
+fn render_message_content(
+    content: &str,
+    my_username: Option<&str>,
+    on_mention: Callback<String>,
+) -> impl IntoView {
     let mut parts: Vec<AnyView> = Vec::new();
     let mut rest = content;
 
@@ -109,12 +138,12 @@ fn render_message_content(content: &str, my_username: Option<&str>) -> impl Into
 
         match earliest {
             None => {
-                push_text_with_mentions(rest, my_username, &mut parts);
+                push_text_with_mentions(rest, my_username, on_mention, &mut parts);
                 break;
             }
             Some(idx) => {
                 if idx > 0 {
-                    push_text_with_mentions(&rest[..idx], my_username, &mut parts);
+                    push_text_with_mentions(&rest[..idx], my_username, on_mention, &mut parts);
                 }
                 let after = &rest[idx..];
                 let end = after.find(char::is_whitespace).unwrap_or(after.len());
@@ -157,6 +186,68 @@ fn render_message_content(content: &str, my_username: Option<&str>) -> impl Into
     view! { <div class="message-content">{parts}</div> }
 }
 
+fn apply_reaction_toggle(m: &mut voices_shared::MessageDto, emoji: &str) {
+    if let Some(r) = m.reactions.iter_mut().find(|r| r.emoji == emoji) {
+        if r.reacted_by_me {
+            r.count = (r.count - 1).max(0);
+            r.reacted_by_me = false;
+        } else {
+            r.count += 1;
+            r.reacted_by_me = true;
+        }
+    } else {
+        m.reactions.push(voices_shared::ReactionSummary {
+            emoji: emoji.to_string(),
+            count: 1,
+            reacted_by_me: true,
+        });
+    }
+    m.reactions.retain(|r| r.count > 0);
+}
+
+fn toggle_reaction_optimistic(
+    store: AppStore,
+    cache_key: Option<Uuid>,
+    msg_id: Uuid,
+    emoji: String,
+) {
+    store.messages.update(|l| {
+        if let Some(m) = l.iter_mut().find(|x| x.id == msg_id) {
+            apply_reaction_toggle(m, &emoji);
+        }
+    });
+    if let Some(k) = cache_key {
+        store.message_cache.update(|c| {
+            if let Some(l) = c.get_mut(&k) {
+                if let Some(m) = l.iter_mut().find(|x| x.id == msg_id) {
+                    apply_reaction_toggle(m, &emoji);
+                }
+            }
+        });
+    }
+    spawn_local(async move {
+        match api::toggle_reaction(msg_id, emoji).await {
+            Ok(updated) => {
+                store.messages.update(|l| {
+                    if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) {
+                        *x = updated.clone();
+                    }
+                });
+                if let Some(k) = cache_key {
+                    store.message_cache.update(|c| {
+                        if let Some(l) = c.get_mut(&k) {
+                            if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) {
+                                *x = updated;
+                            }
+                        }
+                    });
+                }
+            }
+            Err(e) => store.show_toast(true, e),
+        }
+    });
+}
+
 #[component]
 pub fn ChatView(
     store: AppStore,
@@ -180,6 +271,40 @@ pub fn ChatView(
     let just_sent_ids = RwSignal::new(Vec::<Uuid>::new());
     let send_anim = RwSignal::new(false);
     let mention_idx = RwSignal::new(0usize);
+    let show_scroll_bottom = RwSignal::new(false);
+    let mention_profile_target = RwSignal::new(Option::<voices_shared::UserSummary>::None);
+    let mention_profile_status = RwSignal::new(Option::<String>::None);
+    let failed_messages = RwSignal::new(std::collections::HashMap::<Uuid, (SendMessageRequest, String)>::new());
+
+    let on_mention_click = Callback::new(move |username: String| {
+        mention_profile_status.set(None);
+        let target_lower = username.to_ascii_lowercase();
+        let found = store
+            .active_group
+            .get_untracked()
+            .and_then(|g| g.members.into_iter().map(|m| m.user).find(|u| u.username.to_ascii_lowercase() == target_lower))
+            .or_else(|| {
+                store.friends.get_untracked().friends.into_iter().find(|u| u.username.to_ascii_lowercase() == target_lower)
+            })
+            .or_else(|| {
+                store.conversations.get_untracked().into_iter().map(|c| c.peer).find(|u| u.username.to_ascii_lowercase() == target_lower)
+            })
+            .or_else(|| {
+                store.current_user.get_untracked().filter(|u| u.username.to_ascii_lowercase() == target_lower)
+            });
+        if let Some(u) = found {
+            mention_profile_target.set(Some(u));
+        } else {
+            let uname = username.clone();
+            spawn_local(async move {
+                if let Ok(res) = api::search_users(&uname).await {
+                    if let Some(item) = res.into_iter().find(|r| r.user.username.eq_ignore_ascii_case(&uname)) {
+                        mention_profile_target.set(Some(item.user));
+                    }
+                }
+            });
+        }
+    });
 
     let mention_candidates = move || -> Vec<(usize, String, voices_shared::UserSummary)> {
         let text = draft.get();
@@ -225,14 +350,90 @@ pub fn ChatView(
         }
     };
 
+    let prev_last_id = RwSignal::new(store.messages.get_untracked().last().map(|m| m.id));
+    let prev_chat_key = RwSignal::new(Option::<(Option<Uuid>, Option<Uuid>)>::None);
     Effect::new(move |_| {
         let msgs = store.messages.get();
-        let _track = (conversation_id, channel_id, msgs.len(), msgs.last().map(|m| m.id));
-        if let Some(el) = body_ref.get() {
-            let elem: &web_sys::Element = el.as_ref();
-            voice_bridge::scrollToBottom(elem);
+        let chat_key = (conversation_id, channel_id);
+        let chat_changed = prev_chat_key.get_untracked() != Some(chat_key);
+        if chat_changed {
+            prev_chat_key.set(Some(chat_key));
+            prev_last_id.set(msgs.last().map(|m| m.id));
+            show_scroll_bottom.set(false);
+            if let Some(el) = body_ref.get() {
+                let elem: &web_sys::Element = el.as_ref();
+                voice_bridge::scrollToBottom(elem);
+            }
+            return;
+        }
+        let last_msg = msgs.last();
+        let new_last_id = last_msg.map(|m| m.id);
+        let old_last_id = prev_last_id.get_untracked();
+        if new_last_id != old_last_id {
+            prev_last_id.set(new_last_id);
+            if new_last_id.is_some() {
+                let me_id = store.current_user.get_untracked().map(|u| u.id);
+                let is_mine = last_msg.map(|m| Some(m.sender.id) == me_id).unwrap_or(false);
+                if let Some(el) = body_ref.get_untracked() {
+                    let elem: &web_sys::Element = el.as_ref();
+                    if is_mine {
+                        voice_bridge::scrollToBottom(elem);
+                        show_scroll_bottom.set(false);
+                    } else {
+                        voice_bridge::scrollToBottomIfNear(elem);
+                    }
+                }
+            }
         }
     });
+
+    let dispatch_send = move |temp_id: Uuid, req: SendMessageRequest| {
+        let cache_key = conversation_id.or(channel_id);
+        let req_for_retry = req.clone();
+        failed_messages.update(|map| { map.remove(&temp_id); });
+        spawn_local(async move {
+            let res = if let Some(cid) = conversation_id {
+                api::send_dm_message(cid, req).await
+            } else if let Some(chid) = channel_id {
+                api::send_channel_message(chid, req).await
+            } else {
+                Err("Aktif sohbet yok".into())
+            };
+            match res {
+                Ok(msg) => {
+                    api::adjust_clock_offset(msg.created_at);
+                    store.messages.update(|list| {
+                        if list.iter().any(|m| m.id == msg.id) {
+                            list.retain(|m| m.id != temp_id);
+                        } else if let Some(pos) = list.iter().position(|m| m.id == temp_id) {
+                            list[pos] = msg.clone();
+                        } else {
+                            list.push(msg.clone());
+                        }
+                        list.sort_by_key(|m| (m.created_at, m.id));
+                    });
+                    if let Some(k) = cache_key {
+                        store.message_cache.update(|c| {
+                            let list = c.entry(k).or_default();
+                            if list.iter().any(|m| m.id == msg.id) {
+                                list.retain(|m| m.id != temp_id);
+                            } else if let Some(pos) = list.iter().position(|m| m.id == temp_id) {
+                                list[pos] = msg;
+                            } else {
+                                list.push(msg);
+                            }
+                            list.sort_by_key(|m| (m.created_at, m.id));
+                        });
+                    }
+                }
+                Err(e) => {
+                    failed_messages.update(|map| {
+                        map.insert(temp_id, (req_for_retry, e));
+                    });
+                }
+            }
+        });
+    };
 
     let send = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -289,64 +490,7 @@ pub fn ChatView(
             }
         }
 
-        spawn_local(async move {
-            let res = if let Some(cid) = conversation_id {
-                api::send_dm_message(cid, req).await
-            } else if let Some(chid) = channel_id {
-                api::send_channel_message(chid, req).await
-            } else {
-                Err("Aktif sohbet yok".into())
-            };
-                            match res {
-                Ok(msg) => {
-                    api::adjust_clock_offset(msg.created_at);
-                    let real_id = msg.id;
-                    let _ = just_sent_ids.try_update(|ids| {
-                        if ids.contains(&temp_id) && !ids.contains(&real_id) {
-                            ids.push(real_id);
-                        }
-                    });
-                    spawn_local(async move {
-                        gloo_timers::future::TimeoutFuture::new(600).await;
-                        let _ = just_sent_ids.try_update(|ids| ids.retain(|id| *id != real_id));
-                    });
-                    store.messages.update(|list| {
-                        if list.iter().any(|m| m.id == msg.id) {
-                            list.retain(|m| m.id != temp_id);
-                        } else if let Some(pos) = list.iter().position(|m| m.id == temp_id) {
-                            list[pos] = msg.clone();
-                        } else {
-                            list.push(msg.clone());
-                        }
-                        list.sort_by_key(|m| (m.created_at, m.id));
-                    });
-                    if let Some(k) = cache_key {
-                        store.message_cache.update(|c| {
-                            let list = c.entry(k).or_default();
-                            if list.iter().any(|m| m.id == msg.id) {
-                                list.retain(|m| m.id != temp_id);
-                            } else if let Some(pos) = list.iter().position(|m| m.id == temp_id) {
-                                list[pos] = msg;
-                            } else {
-                                list.push(msg);
-                            }
-                            list.sort_by_key(|m| (m.created_at, m.id));
-                        });
-                    }
-                }
-                Err(e) => {
-                    store.messages.update(|list| list.retain(|m| m.id != temp_id));
-                    if let Some(k) = cache_key {
-                        store.message_cache.update(|c| {
-                            if let Some(list) = c.get_mut(&k) {
-                                list.retain(|m| m.id != temp_id);
-                            }
-                        });
-                    }
-                    error.set(Some(e));
-                }
-            }
-        });
+        dispatch_send(temp_id, req);
     };
 
     let on_file_selected = move |ev: leptos::ev::Event| {
@@ -426,12 +570,23 @@ pub fn ChatView(
             </div>
         </div>
 
-        <div class="center-body" node_ref=body_ref on:dragover=move |ev: web_sys::DragEvent| ev.prevent_default() on:drop=on_drop>
-            {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
+        <div
+            class="center-body chat-scroll"
+            node_ref=body_ref
+            on:scroll=move |_| {
+                if let Some(el) = body_ref.get_untracked() {
+                    let elem: &web_sys::Element = el.as_ref();
+                    show_scroll_bottom.set(voice_bridge::isScrolledUp(elem));
+                }
+            }
+            on:dragover=move |ev: web_sys::DragEvent| ev.prevent_default()
+            on:drop=on_drop
+        >
             <div class="message-list">
+                {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
                 {move || {
                     let me_id = store.current_user.get().map(|u| u.id);
-                    let visible_limit = RwSignal::new(150_usize);
+                    let visible_limit = RwSignal::new(80_usize);
                     view! {
                         {move || {
                             let total = store.messages.get().len();
@@ -440,7 +595,7 @@ pub fn ChatView(
                                 <div style="display:flex; justify-content:center; padding:8px 0;">
                                     <button
                                         class="btn btn-surface btn-sm"
-                                        on:click=move |_| visible_limit.update(|v| *v += 100)
+                                        on:click=move |_| visible_limit.update(|v| *v += 80)
                                     >
                                         {format!("Daha eski mesajları göster ({} gizli)", total - lim)}
                                     </button>
@@ -574,10 +729,38 @@ pub fn ChatView(
                                                                 on:input=move |ev| edit_text.set(event_target_value(&ev)) />
                                                             <button class="btn btn-primary btn-sm" on:click=move |_| {
                                                                 let new_c = edit_text.get();
+                                                                let now = chrono::Utc::now();
+                                                                let cache_key = conversation_id.or(channel_id);
                                                                 editing_id.set(None);
+                                                                store.messages.update(|l| {
+                                                                    if let Some(m) = l.iter_mut().find(|m| m.id == msg_id) {
+                                                                        m.content = new_c.clone();
+                                                                        m.edited_at = Some(now);
+                                                                    }
+                                                                });
+                                                                if let Some(k) = cache_key {
+                                                                    store.message_cache.update(|c| {
+                                                                        if let Some(l) = c.get_mut(&k) {
+                                                                            if let Some(m) = l.iter_mut().find(|m| m.id == msg_id) {
+                                                                                m.content = new_c.clone();
+                                                                                m.edited_at = Some(now);
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                }
                                                                 spawn_local(async move {
-                                                                    if let Ok(updated) = api::edit_message(msg_id, new_c).await {
-                                                                        store.messages.update(|l| if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated; });
+                                                                    match api::edit_message(msg_id, new_c).await {
+                                                                        Ok(updated) => {
+                                                                            store.messages.update(|l| if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated.clone(); });
+                                                                            if let Some(k) = cache_key {
+                                                                                store.message_cache.update(|c| {
+                                                                                    if let Some(l) = c.get_mut(&k) {
+                                                                                        if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated; }
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        }
+                                                                        Err(e) => store.show_toast(true, e),
                                                                     }
                                                                 });
                                                             }>"Kaydet"</button>
@@ -587,7 +770,7 @@ pub fn ChatView(
                                                 } else if is_deleted {
                                                     view! { <div style="color:var(--text-secondary); font-style:italic;">"[Mesaj silindi]"</div> }.into_any()
                                                 } else {
-                                                    render_message_content(&body_content, my_username.as_deref()).into_any()
+                                                    render_message_content(&body_content, my_username.as_deref(), on_mention_click).into_any()
                                                 }
                                             }}
 
@@ -641,49 +824,23 @@ pub fn ChatView(
                                                     {msg.reactions.into_iter().map(|r| {
                                                         let emoji = r.emoji.clone();
                                                         let cls = if r.reacted_by_me { "reaction-chip mine" } else { "reaction-chip" };
+                                                        let cache_key = conversation_id.or(channel_id);
                                                         view! {
                                                             <button class=cls on:click=move |_| {
-                                                                let em = emoji.clone();
-                                                                spawn_local(async move {
-                                                                    if let Ok(updated) = api::toggle_reaction(msg_id, em).await {
-                                                                        store.messages.update(|l| if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated; });
-                                                                    }
-                                                                });
+                                                                toggle_reaction_optimistic(store, cache_key, msg_id, emoji.clone());
                                                             }>{format!("{} {}", r.emoji, r.count)}</button>
                                                         }
                                                     }).collect_view()}
                                                 </div>
                                             })}
 
-                                            {(!is_deleted).then(|| view! {
+                                            {(!is_deleted).then(|| {
+                                                let cache_key = conversation_id.or(channel_id);
+                                                view! {
                                                 <div class="message-actions">
                                                     <button class="btn btn-sm" on:click=move |_| reply_to.set(Some(msg_id))>"Yanıtla"</button>
                                                     <button class="btn btn-sm" on:click=move |_| {
-                                                        store.messages.update(|l| {
-                                                            if let Some(m) = l.iter_mut().find(|x| x.id == msg_id) {
-                                                                if let Some(r) = m.reactions.iter_mut().find(|r| r.emoji == "👍") {
-                                                                    if r.reacted_by_me {
-                                                                        r.count = (r.count - 1).max(0);
-                                                                        r.reacted_by_me = false;
-                                                                    } else {
-                                                                        r.count += 1;
-                                                                        r.reacted_by_me = true;
-                                                                    }
-                                                                } else {
-                                                                    m.reactions.push(voices_shared::ReactionSummary {
-                                                                        emoji: "👍".into(),
-                                                                        count: 1,
-                                                                        reacted_by_me: true,
-                                                                    });
-                                                                }
-                                                                m.reactions.retain(|r| r.count > 0);
-                                                            }
-                                                        });
-                                                        spawn_local(async move {
-                                                            if let Ok(updated) = api::toggle_reaction(msg_id, "👍".into()).await {
-                                                                store.messages.update(|l| if let Some(x) = l.iter_mut().find(|m| m.id == msg_id) { *x = updated; });
-                                                            }
-                                                        });
+                                                        toggle_reaction_optimistic(store, cache_key, msg_id, "👍".into());
                                                     }>"👍"</button>
                                                     {is_mine.then(|| view! {
                                                         <>
@@ -718,6 +875,36 @@ pub fn ChatView(
                                                         </>
                                                     })}
                                                 </div>
+                                            }})}
+                                            {move || failed_messages.get().get(&msg_id).cloned().map(|(retry_req, err_text)| {
+                                                let cache_key = conversation_id.or(channel_id);
+                                                view! {
+                                                    <div style="display:flex; align-items:center; gap:8px; margin-top:4px; font-size:12px; color:var(--danger);">
+                                                        <span>{format!("Gönderilemedi: {err_text}")}</span>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-surface btn-sm"
+                                                            style="padding:2px 8px; font-size:11.5px;"
+                                                            on:click=move |_| dispatch_send(msg_id, retry_req.clone())
+                                                        >"Tekrar dene"</button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-ghost btn-sm"
+                                                            style="padding:2px 6px; font-size:11.5px; color:var(--text-secondary);"
+                                                            on:click=move |_| {
+                                                                failed_messages.update(|m| { m.remove(&msg_id); });
+                                                                store.messages.update(|l| l.retain(|m| m.id != msg_id));
+                                                                if let Some(k) = cache_key {
+                                                                    store.message_cache.update(|c| {
+                                                                        if let Some(l) = c.get_mut(&k) {
+                                                                            l.retain(|m| m.id != msg_id);
+                                                                        }
+                                                                    });
+                                                                }
+                                                            }
+                                                        >"Kaldır"</button>
+                                                    </div>
+                                                }
                                             })}
                                         </div>
                                     </div>
@@ -732,6 +919,28 @@ pub fn ChatView(
         <div class="typing-line">
             {move || store.typing_indicator.get().unwrap_or_default()}
         </div>
+
+        {move || show_scroll_bottom.get().then(|| view! {
+            <div class="scroll-bottom-wrap">
+                <button
+                    type="button"
+                    class="scroll-bottom-btn"
+                    on:click=move |_| {
+                        if let Some(el) = body_ref.get_untracked() {
+                            let elem: &web_sys::Element = el.as_ref();
+                            voice_bridge::scrollToBottom(elem);
+                        }
+                        show_scroll_bottom.set(false);
+                    }
+                >
+                    <span>"En son mesaja git"</span>
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M8 3v10"/>
+                        <path d="M3.5 8.5L8 13l4.5-4.5"/>
+                    </svg>
+                </button>
+            </div>
+        })}
 
         <form class="composer-wrap" on:submit=send>
             {move || reply_to.get().map(|rid| {
@@ -871,6 +1080,12 @@ pub fn ChatView(
                 </div>
             </div>
         </form>
+
+        <crate::screens::friends_screens::UserProfileModal
+            store=store
+            target=mention_profile_target
+            status_msg=mention_profile_status
+        />
 
         {move || lightbox_url.get().map(|(src, fname)| {
             let dl_src = src.clone();

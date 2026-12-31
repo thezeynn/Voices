@@ -161,12 +161,37 @@ pub fn start_ws_loop(store: AppStore) {
     });
 }
 
+fn message_mentions_user(content: &str, username: &str) -> bool {
+    content.split_whitespace().any(|word| {
+        if let Some(m) = word.strip_prefix('@') {
+            let clean = m.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.');
+            clean.eq_ignore_ascii_case(username)
+        } else {
+            false
+        }
+    })
+}
+
 fn handle_ws_event(store: AppStore, event: WsEvent) {
     match event {
         WsEvent::MessageCreated(msg) => {
-            let me_id = store.current_user.get_untracked().map(|u| u.id);
+            let me_user = store.current_user.get_untracked();
+            let me_id = me_user.as_ref().map(|u| u.id);
+            let me_username = me_user.map(|u| u.username);
             if Some(msg.sender.id) == me_id {
                 api::adjust_clock_offset(msg.created_at);
+            } else if let Some(un) = me_username.as_deref() {
+                if msg.deleted_at.is_none()
+                    && message_mentions_user(&msg.content, un)
+                    && store
+                        .settings
+                        .get_untracked()
+                        .map(|s| s.notify_mentions)
+                        .unwrap_or(true)
+                {
+                    crate::voice_bridge::playMention();
+                    crate::voice_bridge::requestAttention();
+                }
             }
             if let Some(key) = msg.conversation_id.or(msg.channel_id) {
                 store.message_cache.update(|cache| {
@@ -382,6 +407,19 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 }
             });
         }
+        WsEvent::FriendRequestRemoved { request_id } => {
+            store.friends.update(|f| {
+                f.outgoing_requests.retain(|r| r.id != request_id);
+                f.incoming_requests.retain(|r| r.id != request_id);
+            });
+        }
+        WsEvent::FriendRemoved { user_id } => {
+            store.friends.update(|f| {
+                f.friends.retain(|u| u.id != user_id);
+                f.incoming_requests.retain(|r| r.sender.id != user_id);
+                f.outgoing_requests.retain(|r| r.receiver.id != user_id);
+            });
+        }
         WsEvent::GroupCreated(group) => {
             let gid = group.id;
             store.groups.update(|g| {
@@ -532,6 +570,12 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             channel_id,
             participant,
         } => {
+            let me_id = store.current_user.get_untracked().map(|u| u.id);
+            if Some(participant.user.id) == me_id
+                && store.active_voice_channel.get_untracked() != Some(channel_id)
+            {
+                return;
+            }
             store.voice_channel_participants.update(|map| {
                 let list = map.entry(channel_id).or_default();
                 if !list.iter().any(|x| x.user.id == participant.user.id) {
@@ -612,7 +656,10 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             if store.active_dm_call.get_untracked() == Some(conversation_id) {
                 if let Some(res) = store.pending_dm_call.get_untracked() {
                     store.pending_dm_call.set(None);
+                    store.dm_call_accepted.set(None);
                     crate::screens::groups_screens::connect_dm_livekit(store, res);
+                } else {
+                    store.dm_call_accepted.set(Some(conversation_id));
                 }
             }
         }

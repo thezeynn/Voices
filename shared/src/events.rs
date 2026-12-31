@@ -73,6 +73,10 @@ pub enum WsEvent {
         request_id: Uuid,
         friend: UserSummary,
     },
+    #[serde(rename = "friend.request_removed")]
+    FriendRequestRemoved { request_id: Uuid },
+    #[serde(rename = "friend.removed")]
+    FriendRemoved { user_id: Uuid },
 
     // Server -> Client: Groups & Channels
     #[serde(rename = "group.created")]

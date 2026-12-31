@@ -110,6 +110,9 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
     let reload = move || {
         spawn_local(async move {
             if let Ok(detail) = api::get_group_detail(group_id).await {
+                store.group_cache.update(|c| {
+                    c.insert(group_id, detail.clone());
+                });
                 store.active_group.set(Some(detail));
             }
             if let Ok(gs) = api::list_groups().await {
@@ -145,25 +148,41 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
                         };
                         spawn_local(async move {
                             match api::update_group(group_id, req).await {
-                                Ok(_) => {
+                                Ok(updated) => {
+                                    store.groups.update(|gs| {
+                                        if let Some(g) = gs.iter_mut().find(|g| g.id == group_id) {
+                                            *g = updated.clone();
+                                        }
+                                    });
+                                    store.active_group.update(|ag| {
+                                        if let Some(d) = ag {
+                                            if d.group.id == group_id {
+                                                d.group = updated.clone();
+                                            }
+                                        }
+                                    });
+                                    store.group_cache.update(|c| {
+                                        if let Some(d) = c.get_mut(&group_id) {
+                                            d.group = updated;
+                                        }
+                                    });
                                     status_msg.set(Some("Grup güncellendi".into()));
-                                    reload();
                                 }
                                 Err(e) => status_msg.set(Some(e)),
                             }
                         });
                     }>"Değişiklikleri Kaydet"</button>
                     <button class="btn btn-danger btn-sm" on:click=move |_| {
+                        store.active_group.set(None);
+                        store.groups.update(|gs| gs.retain(|g| g.id != group_id));
+                        store.group_cache.update(|c| { c.remove(&group_id); });
+                        store.main_screen.set(MainScreen::Dashboard);
                         spawn_local(async move {
-                            match api::delete_group(group_id).await {
-                                Ok(_) => {
-                                    store.active_group.set(None);
-                                    if let Ok(gs) = api::list_groups().await {
-                                        store.groups.set(gs);
-                                    }
-                                    store.main_screen.set(MainScreen::Dashboard);
+                            if let Err(e) = api::delete_group(group_id).await {
+                                store.show_toast(true, e);
+                                if let Ok(gs) = api::list_groups().await {
+                                    store.groups.set(gs);
                                 }
-                                Err(e) => status_msg.set(Some(e)),
                             }
                         });
                     }>"Grubu Sil"</button>
@@ -190,9 +209,22 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
                         chan_name.set(String::new());
                         spawn_local(async move {
                             match api::create_channel(group_id, req).await {
-                                Ok(_) => {
+                                Ok(ch) => {
+                                    store.active_group.update(|ag| {
+                                        if let Some(d) = ag {
+                                            if d.group.id == group_id && !d.channels.iter().any(|c| c.id == ch.id) {
+                                                d.channels.push(ch.clone());
+                                            }
+                                        }
+                                    });
+                                    store.group_cache.update(|c| {
+                                        if let Some(d) = c.get_mut(&group_id) {
+                                            if !d.channels.iter().any(|x| x.id == ch.id) {
+                                                d.channels.push(ch);
+                                            }
+                                        }
+                                    });
                                     status_msg.set(Some("Kanal oluşturuldu".into()));
-                                    reload();
                                 }
                                 Err(e) => status_msg.set(Some(e)),
                             }
@@ -224,22 +256,43 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
                                             let next = name_sig.get();
                                             spawn_local(async move {
                                                 match api::update_channel(chid, UpdateChannelRequest { name: Some(next), topic: None }).await {
-                                                    Ok(_) => {
+                                                    Ok(updated) => {
+                                                        store.active_group.update(|ag| {
+                                                            if let Some(d) = ag {
+                                                                if let Some(c) = d.channels.iter_mut().find(|c| c.id == updated.id) {
+                                                                    *c = updated.clone();
+                                                                }
+                                                            }
+                                                        });
+                                                        store.group_cache.update(|c| {
+                                                            if let Some(d) = c.get_mut(&updated.group_id) {
+                                                                if let Some(ch) = d.channels.iter_mut().find(|c| c.id == updated.id) {
+                                                                    *ch = updated.clone();
+                                                                }
+                                                            }
+                                                        });
                                                         status_msg.set(Some("Oda adı güncellendi".into()));
-                                                        reload();
                                                     }
                                                     Err(e) => status_msg.set(Some(e)),
                                                 }
                                             });
                                         }>"Kaydet"</button>
                                         <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                            store.active_group.update(|ag| {
+                                                if let Some(d) = ag {
+                                                    d.channels.retain(|c| c.id != chid);
+                                                }
+                                            });
+                                            store.group_cache.update(|c| {
+                                                if let Some(d) = c.get_mut(&group_id) {
+                                                    d.channels.retain(|c| c.id != chid);
+                                                }
+                                            });
+                                            status_msg.set(Some("Oda silindi".into()));
                                             spawn_local(async move {
-                                                match api::delete_channel(chid).await {
-                                                    Ok(_) => {
-                                                        status_msg.set(Some("Oda silindi".into()));
-                                                        reload();
-                                                    }
-                                                    Err(e) => status_msg.set(Some(e)),
+                                                if let Err(e) = api::delete_channel(chid).await {
+                                                    status_msg.set(Some(e));
+                                                    reload();
                                                 }
                                             });
                                         }>"Sil"</button>
@@ -253,45 +306,74 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
 
             <div class="card">
                 <h3 style="margin-bottom:10px;">"Arkadaş Davet Et / Üye Ekle"</h3>
-                {move || {
-                    let member_ids: HashSet<Uuid> = store
-                        .active_group
-                        .get()
-                        .map(|d| d.members.iter().map(|m| m.user.id).collect())
-                        .unwrap_or_default();
-                    let invitable: Vec<_> = store
-                        .friends
-                        .get()
-                        .friends
-                        .into_iter()
-                        .filter(|f| !member_ids.contains(&f.id))
-                        .collect();
-                    if invitable.is_empty() {
-                        view! { <p style="color:var(--text-secondary); font-size:13px;">"Gruba eklenebilecek başka arkadaşın yok."</p> }.into_any()
-                    } else {
-                        invitable.into_iter().map(|f| {
-                            let fid = f.id;
-                            let fname = f.display_name.clone();
-                            view! {
-                                <div class="list-row">
-                                    <div>
-                                        <strong>{f.display_name}</strong>
-                                        <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", f.username)}</span>
-                                    </div>
-                                    <button class="btn btn-primary btn-sm" on:click=move |_| {
-                                        let label = fname.clone();
-                                        status_msg.set(Some(format!("{label} gruba eklendi")));
-                                        spawn_local(async move {
-                                            if api::add_group_member(group_id, fid).await.is_ok() {
-                                                reload();
-                                            }
-                                        });
-                                    }>"Gruba Ekle"</button>
-                                </div>
+                {
+                    let invite_search = RwSignal::new(String::new());
+                    view! {
+                        <div class="form-field" style="margin-bottom:10px;">
+                            <input
+                                class="input"
+                                type="text"
+                                placeholder="Arkadaş ara (isim veya @kullanıcı)..."
+                                prop:value=move || invite_search.get()
+                                on:input=move |ev| invite_search.set(event_target_value(&ev))
+                            />
+                        </div>
+                        {move || {
+                            let member_ids: HashSet<Uuid> = store
+                                .active_group
+                                .get()
+                                .map(|d| d.members.iter().map(|m| m.user.id).collect())
+                                .unwrap_or_default();
+                            let all_invitable: Vec<_> = store
+                                .friends
+                                .get()
+                                .friends
+                                .into_iter()
+                                .filter(|f| !member_ids.contains(&f.id))
+                                .collect();
+                            if all_invitable.is_empty() {
+                                return view! { <p style="color:var(--text-secondary); font-size:13px;">"Gruba eklenebilecek başka arkadaşın yok."</p> }.into_any();
                             }
-                        }).collect_view().into_any()
+                            let q = invite_search.get().trim().to_ascii_lowercase();
+                            let invitable: Vec<_> = if q.is_empty() {
+                                all_invitable
+                            } else {
+                                all_invitable
+                                    .into_iter()
+                                    .filter(|f| {
+                                        f.display_name.to_ascii_lowercase().contains(&q)
+                                            || f.username.to_ascii_lowercase().contains(&q)
+                                    })
+                                    .collect()
+                            };
+                            if invitable.is_empty() {
+                                view! { <p style="color:var(--text-secondary); font-size:13px;">"Aramana uygun arkadaş bulunamadı."</p> }.into_any()
+                            } else {
+                                invitable.into_iter().map(|f| {
+                                    let fid = f.id;
+                                    let fname = f.display_name.clone();
+                                    view! {
+                                        <div class="list-row">
+                                            <div>
+                                                <strong>{f.display_name}</strong>
+                                                <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", f.username)}</span>
+                                            </div>
+                                            <button class="btn btn-primary btn-sm" on:click=move |_| {
+                                                let label = fname.clone();
+                                                status_msg.set(Some(format!("{label} gruba eklendi")));
+                                                spawn_local(async move {
+                                                    if api::add_group_member(group_id, fid).await.is_ok() {
+                                                        reload();
+                                                    }
+                                                });
+                                            }>"Gruba Ekle"</button>
+                                        </div>
+                                    }
+                                }).collect_view().into_any()
+                            }
+                        }}
                     }
-                }}
+                }
             </div>
 
             <div class="card">
@@ -311,14 +393,30 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
                                     <div style="display:flex; gap:6px;">
                                         <button class="btn btn-surface btn-sm" on:click=move |_| {
                                             let next_role = if m.role == GroupRole::Admin { GroupRole::Member } else { GroupRole::Admin };
+                                            store.active_group.update(|ag| {
+                                                if let Some(d) = ag {
+                                                    if let Some(mem) = d.members.iter_mut().find(|x| x.user.id == uid) {
+                                                        mem.role = next_role;
+                                                    }
+                                                }
+                                            });
+                                            store.group_cache.update(|c| {
+                                                if let Some(d) = c.get_mut(&group_id) {
+                                                    if let Some(mem) = d.members.iter_mut().find(|x| x.user.id == uid) {
+                                                        mem.role = next_role;
+                                                    }
+                                                }
+                                            });
                                             spawn_local(async move {
-                                                let _ = api::update_member_role(group_id, uid, UpdateMemberRoleRequest {
+                                                if let Err(e) = api::update_member_role(group_id, uid, UpdateMemberRoleRequest {
                                                     role: next_role,
                                                     can_manage_channels: None,
                                                     can_invite_members: None,
                                                     can_remove_members: None,
-                                                }).await;
-                                                reload();
+                                                }).await {
+                                                    status_msg.set(Some(e));
+                                                    reload();
+                                                }
                                             });
                                         }>{if m.role == GroupRole::Admin { "Yetkiyi Al" } else { "Yönetici Yap" }}</button>
                                         <button class="btn btn-surface btn-sm" on:click=move |_| {
@@ -328,9 +426,21 @@ pub fn GroupManageView(store: AppStore, group_id: Uuid) -> impl IntoView {
                                             });
                                         }>"Sahipliği Devret"</button>
                                         <button class="btn btn-danger btn-sm" on:click=move |_| {
+                                            store.active_group.update(|ag| {
+                                                if let Some(d) = ag {
+                                                    d.members.retain(|x| x.user.id != uid);
+                                                }
+                                            });
+                                            store.group_cache.update(|c| {
+                                                if let Some(d) = c.get_mut(&group_id) {
+                                                    d.members.retain(|x| x.user.id != uid);
+                                                }
+                                            });
                                             spawn_local(async move {
-                                                let _ = api::remove_group_member(group_id, uid).await;
-                                                reload();
+                                                if let Err(e) = api::remove_group_member(group_id, uid).await {
+                                                    status_msg.set(Some(e));
+                                                    reload();
+                                                }
                                             });
                                         }>"Çıkar"</button>
                                     </div>
@@ -362,6 +472,7 @@ fn start_dm_call_inner(store: AppStore, conversation_id: Uuid, is_accept: bool) 
     store.incoming_call.set(None);
     store.active_dm_call.set(Some(conversation_id));
     store.pending_dm_call.set(None);
+    store.dm_call_accepted.set(None);
     store
         .voice_status
         .set(if is_accept { "Bağlanıyor..." } else { "Çalıyor..." }.into());
@@ -372,7 +483,8 @@ fn start_dm_call_inner(store: AppStore, conversation_id: Uuid, is_accept: bool) 
                 if store.active_dm_call.get_untracked() != Some(conversation_id) {
                     return;
                 }
-                if is_accept {
+                if is_accept || store.dm_call_accepted.get_untracked() == Some(conversation_id) {
+                    store.dm_call_accepted.set(None);
                     connect_dm_livekit(store, res);
                 } else {
                     store.pending_dm_call.set(Some(res));
@@ -398,6 +510,13 @@ fn start_dm_call_inner(store: AppStore, conversation_id: Uuid, is_accept: bool) 
 
 pub fn connect_dm_livekit(store: AppStore, res: voices_shared::JoinVoiceResponse) {
     store.voice_status.set("Bağlanıyor...".into());
+    let prefs: AudioPrefsState =
+        serde_json::from_str(&voice_bridge::getAudioPrefs()).unwrap_or_default();
+    let ptt_cb = Closure::<dyn FnMut(bool)>::new(move |muted: bool| {
+        store.voice_muted.set(muted);
+    });
+    voice_bridge::setPttListener(prefs.ptt_enabled, &prefs.ptt_key, ptt_cb.as_ref().unchecked_ref());
+    ptt_cb.forget();
     spawn_local(async move {
         let cb = Closure::<dyn FnMut(bool)>::new(move |_speaking: bool| {});
         let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
@@ -418,7 +537,10 @@ pub fn connect_dm_livekit(store: AppStore, res: voices_shared::JoinVoiceResponse
         .await
         {
             Ok(_) => store.voice_status.set("Aramada".into()),
-            Err(_) => store.voice_status.set("Bağlantı Hatası".into()),
+            Err(e) => {
+                store.voice_status.set("Bağlantı Hatası".into());
+                store.show_toast(true, format!("Sesli arama bağlantısı kurulamadı: {:?}", e));
+            }
         }
     });
 }
@@ -426,6 +548,7 @@ pub fn connect_dm_livekit(store: AppStore, res: voices_shared::JoinVoiceResponse
 pub fn leave_dm_call(store: AppStore, conversation_id: Uuid) {
     store.active_dm_call.set(None);
     store.pending_dm_call.set(None);
+    store.dm_call_accepted.set(None);
     store.voice_status.set("Bağlı değil".into());
     store.voice_muted.set(false);
     store.voice_deafened.set(false);
@@ -443,8 +566,11 @@ pub fn join_voice_channel(
     channel_id: Uuid,
     error_signal: Option<RwSignal<Option<String>>>,
 ) {
-    if store.active_voice_channel.get_untracked() == Some(channel_id) {
-        return;
+    if let Some(prev_id) = store.active_voice_channel.get_untracked() {
+        if prev_id == channel_id {
+            return;
+        }
+        leave_voice_channel(store, prev_id);
     }
     let my_gen = VOICE_JOIN_GEN.with(|g| {
         let next = g.get().wrapping_add(1);
@@ -481,7 +607,13 @@ pub fn join_voice_channel(
                 if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
                     || store.active_voice_channel.get_untracked() != Some(channel_id)
                 {
+                    let _ = futures_util::join!(voice_bridge::leave(), api::leave_voice(channel_id));
                     return;
+                }
+                if let Some(me) = store.current_user.get_untracked() {
+                    if let Some(me_vp) = res.participants.iter().find(|p| p.user.id == me.id) {
+                        api::calibrate_voice_clock(me_vp.joined_at);
+                    }
                 }
                 store.voice_participants.set(res.participants);
 
@@ -509,14 +641,16 @@ pub fn join_voice_channel(
                 cb.forget();
 
                 let q_cb = Closure::<dyn FnMut(String)>::new(move |label: String| {
-                    if store.active_voice_channel.get_untracked() == Some(channel_id) {
+                    if VOICE_JOIN_GEN.with(|g| g.get()) == my_gen
+                        && store.active_voice_channel.get_untracked() == Some(channel_id)
+                    {
                         store.voice_status.set(format!("Bağlandı · {label}"));
                     }
                 });
                 voice_bridge::setConnectionQualityListener(q_cb.as_ref().unchecked_ref());
                 q_cb.forget();
 
-                match voice_bridge::join(
+                let join_res = voice_bridge::join(
                     &res.provider,
                     &res.app_id,
                     &res.user_id,
@@ -529,10 +663,37 @@ pub fn join_voice_channel(
                     &res.turn_password,
                     &cb_fn,
                 )
-                .await
+                .await;
+
+                if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
+                    || store.active_voice_channel.get_untracked() != Some(channel_id)
                 {
+                    let _ = voice_bridge::leave().await;
+                    let _ = api::leave_voice(channel_id).await;
+                    return;
+                }
+
+                match join_res {
                     Ok(_) => {
                         store.voice_status.set("Bağlandı".into());
+                        if let Some(me) = store.current_user.get_untracked() {
+                            if let Some(now_server_dt) = chrono::DateTime::from_timestamp_millis(
+                                js_sys::Date::now() as i64 - api::voice_clock_offset_ms(),
+                            ) {
+                                store.voice_participants.update(|list| {
+                                    if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                        p.joined_at = now_server_dt;
+                                    }
+                                });
+                                store.voice_channel_participants.update(|map| {
+                                    if let Some(list) = map.get_mut(&channel_id) {
+                                        if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                            p.joined_at = now_server_dt;
+                                        }
+                                    }
+                                });
+                            }
+                        }
                         let prefs: AudioPrefsState =
                             serde_json::from_str(&voice_bridge::getAudioPrefs()).unwrap_or_default();
                         if prefs.ptt_enabled {
@@ -650,7 +811,310 @@ impl Default for AudioPrefsState {
 
 #[component]
 pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> impl IntoView {
-    let _ = group_id;
+    let error = RwSignal::new(Option::<String>::None);
+
+    let initial_prefs: AudioPrefsState =
+        serde_json::from_str(&voice_bridge::getAudioPrefs()).unwrap_or_default();
+    let cb = Closure::<dyn FnMut(bool)>::new(move |muted: bool| {
+        store.voice_muted.set(muted);
+        if let Some(me) = store.current_user.get_untracked() {
+            store.voice_participants.update(|list| {
+                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                    p.is_muted = muted;
+                }
+            });
+        }
+        spawn_local(async move {
+            let _ = api::update_voice_state(
+                channel_id,
+                UpdateVoiceStateRequest {
+                    is_muted: Some(muted),
+                    is_deafened: None,
+                    is_speaking: None,
+                },
+            )
+            .await;
+        });
+    });
+    voice_bridge::setPttListener(
+        initial_prefs.ptt_enabled,
+        &initial_prefs.ptt_key,
+        cb.as_ref().unchecked_ref(),
+    );
+    cb.forget();
+
+    let join = move |_| {
+        join_voice_channel(store, channel_id, Some(error));
+    };
+
+    let leave = move |_| {
+        leave_voice_channel(store, channel_id);
+    };
+
+    let toggle_mute = move |_| {
+        if store.voice_deafened.get_untracked() {
+            return;
+        }
+        let next = !store.voice_muted.get();
+        store.voice_muted.set(next);
+        if let Some(me) = store.current_user.get_untracked() {
+            store.voice_participants.update(|list| {
+                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                    p.is_muted = next;
+                }
+            });
+        }
+        spawn_local(async move {
+            let _ = voice_bridge::setMuted(next).await;
+            let _ = api::update_voice_state(
+                channel_id,
+                UpdateVoiceStateRequest {
+                    is_muted: Some(next),
+                    is_deafened: None,
+                    is_speaking: None,
+                },
+            )
+            .await;
+        });
+    };
+
+    let toggle_deafen = move |_| {
+        let next = !store.voice_deafened.get();
+        store.voice_deafened.set(next);
+        voice_bridge::setDeafened(next);
+        if next && !store.voice_muted.get_untracked() {
+            store.voice_muted.set(true);
+            spawn_local(async move {
+                let _ = voice_bridge::setMuted(true).await;
+            });
+        }
+        if let Some(me) = store.current_user.get_untracked() {
+            store.voice_participants.update(|list| {
+                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                    p.is_deafened = next;
+                    if next {
+                        p.is_muted = true;
+                    }
+                }
+            });
+        }
+        spawn_local(async move {
+            let _ = api::update_voice_state(
+                channel_id,
+                UpdateVoiceStateRequest {
+                    is_muted: if next { Some(true) } else { None },
+                    is_deafened: Some(next),
+                    is_speaking: None,
+                },
+            )
+            .await;
+        });
+    };
+
+    view! {
+        <div class="center-header">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <strong>"Ses Kanalı"</strong>
+                <span style="font-size:12px; color:var(--text-secondary);">{move || store.voice_status.get()}</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+                <button
+                    type="button"
+                    class="icon-btn ghost"
+                    title="Ses ve Bas-Konuş Ayarları"
+                    aria-label="Ses ve Bas-Konuş Ayarları"
+                    on:click=move |_| store.main_screen.set(MainScreen::VoiceSettings { group_id, channel_id })
+                >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="8" cy="8" r="2.2"/>
+                        <path d="M13.2 9.4a1.1 1.1 0 0 0 .22 1.21l.04.04a1.33 1.33 0 1 1-1.88 1.88l-.04-.04a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.11a1.33 1.33 0 1 1-2.66 0v-.06a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.04.04a1.33 1.33 0 1 1-1.88-1.88l.04-.04a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.11a1.33 1.33 0 1 1 0-2.66h.06a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.04-.04a1.33 1.33 0 1 1 1.88-1.88l.04.04a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.11a1.33 1.33 0 1 1 2.66 0v.06a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.04-.04a1.33 1.33 0 1 1 1.88 1.88l-.04.04a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.11a1.33 1.33 0 1 1 0 2.66h-.06a1.1 1.1 0 0 0-1.01.67z"/>
+                    </svg>
+                </button>
+                <button
+                    class="icon-btn ghost"
+                    title="Sağ Paneli Aç/Kapat"
+                    on:click=move |_| store.right_sidebar_open.update(|v| *v = !*v)
+                >
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+                        <line x1="10" y1="2.5" x2="10" y2="13.5"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <div class="center-body">
+            {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
+
+            <div class="card" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                <div>
+                    <strong>"Sesli Sohbet"</strong>
+                    <div style="font-size:12px; color:var(--text-secondary);">
+                        {move || format!("Durum: {}", store.voice_status.get())}
+                    </div>
+                </div>
+                <div style="display:flex; gap:8px;">
+                    {move || if store.active_voice_channel.get() == Some(channel_id) {
+                        view! {
+                            <>
+                                <button class="btn btn-surface btn-sm" on:click=toggle_mute>
+                                    {move || if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }}
+                                </button>
+                                <button class="btn btn-surface btn-sm" on:click=toggle_deafen>
+                                    {move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }}
+                                </button>
+                                <button class="btn btn-danger btn-sm" on:click=leave>"Bağlantıyı Kes"</button>
+                            </>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <button class="btn btn-primary" on:click=join>"Sese Katıl"</button>
+                        }.into_any()
+                    }}
+                </div>
+            </div>
+
+            <div class="card">
+                <h3 style="margin-bottom:10px;">"Bağlı Katılımcılar"</h3>
+                {move || {
+                    if store.voice_participants.get().is_empty() {
+                        view! { <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p> }.into_any()
+                    } else {
+                        view! {
+                            <For
+                                each=move || store.voice_participants.get()
+                                key=|p| p.user.id
+                                children=move |p| {
+                                    let pid = p.user.id;
+                                    let me_id = store.current_user.get_untracked().map(|u| u.id);
+                                    let is_other = Some(pid) != me_id;
+                                    let uid_str = pid.to_string();
+                                    let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
+                                    let vol_pct = RwSignal::new(initial_vol);
+                                    let img_err = RwSignal::new(false);
+                                    let live_state = Memo::new(move |_| {
+                                        store
+                                            .voice_participants
+                                            .get()
+                                            .into_iter()
+                                            .find(|x| x.user.id == pid)
+                                            .map(|x| (x.is_speaking, x.is_muted, x.is_deafened))
+                                            .unwrap_or((false, false, false))
+                                    });
+                                    let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                    let avatar = p.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                    let display_name = p.user.display_name.clone();
+                                    let username = p.user.username.clone();
+                                    view! {
+                                        <div class="list-row" style=move || {
+                                            if live_state.get().0 {
+                                                "border-color: var(--success);"
+                                            } else {
+                                                ""
+                                            }
+                                        }>
+                                            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+                                                <div class="avatar sm" style=move || {
+                                                    if live_state.get().0 {
+                                                        "box-shadow: 0 0 0 2px var(--success);"
+                                                    } else {
+                                                        ""
+                                                    }
+                                                }>
+                                                    {move || match avatar.clone() {
+                                                        Some(src) if !img_err.get() => view! {
+                                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                        }.into_any(),
+                                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
+                                                    }}
+                                                </div>
+                                                <div style="min-width:0;">
+                                                    <strong>{display_name.clone()}</strong>
+                                                    <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", username)}</span>
+                                                </div>
+                                            </div>
+                                            <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
+                                                {is_other.then(|| {
+                                                    let uid_for_slider = uid_str.clone();
+                                                    view! {
+                                                        <div
+                                                            style="display:flex; align-items:center; gap:6px; background:var(--bg-elevated, rgba(255,255,255,0.04)); padding:3px 8px; border-radius:6px;"
+                                                            title="Kullanıcı Ses Seviyesi"
+                                                        >
+                                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
+                                                                <path d="M2 6h3l4-3v10L5 10H2z"/>
+                                                                <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
+                                                            </svg>
+                                                            <input
+                                                                type="range"
+                                                                min="0"
+                                                                max="200"
+                                                                step="5"
+                                                                style="width:72px; accent-color:var(--accent); cursor:pointer;"
+                                                                prop:value=move || vol_pct.get().to_string()
+                                                                on:input=move |ev| {
+                                                                    let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
+                                                                    vol_pct.set(val);
+                                                                    voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
+                                                                }
+                                                            />
+                                                            <span style="min-width:34px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
+                                                                {move || format!("{}%", vol_pct.get())}
+                                                            </span>
+                                                        </div>
+                                                    }
+                                                })}
+                                                {move || live_state.get().0.then(|| view! {
+                                                    <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span>
+                                                })}
+                                                {move || {
+                                                    let (_, muted, deafened) = live_state.get();
+                                                    let mic_style = if muted {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
+                                                    } else {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
+                                                    };
+                                                    let deaf_style = if deafened {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
+                                                    } else {
+                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
+                                                    };
+                                                    view! {
+                                                        <>
+                                                            <span style=mic_style title=if muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
+                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                                                    <path d="M3 8a5 5 0 0 0 10 0"/>
+                                                                    <path d="M8 13v2"/>
+                                                                    {muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                                                </svg>
+                                                                {if muted { "Kapalı" } else { "Açık" }}
+                                                            </span>
+                                                            <span style=deaf_style title=if deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
+                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                                                    {deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
+                                                                </svg>
+                                                            </span>
+                                                        </>
+                                                    }
+                                                }}
+                                            </div>
+                                        </div>
+                                    }
+                                }
+                            />
+                        }.into_any()
+                    }
+                }}
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn VoiceSettingsView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> impl IntoView {
     let error = RwSignal::new(Option::<String>::None);
 
     let initial_prefs: AudioPrefsState =
@@ -732,81 +1196,18 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
         voice_bridge::setPttListener(enabled, &key, cb.as_ref().unchecked_ref());
         cb.forget();
     };
-    register_ptt_callback(ptt_enabled.get_untracked(), ptt_key.get_untracked());
-
-    let join = move |_| {
-        join_voice_channel(store, channel_id, Some(error));
-    };
-
-    let leave = move |_| {
-        leave_voice_channel(store, channel_id);
-    };
-
-    let toggle_mute = move |_| {
-        if store.voice_deafened.get_untracked() {
-            return;
-        }
-        let next = !store.voice_muted.get();
-        store.voice_muted.set(next);
-        if let Some(me) = store.current_user.get_untracked() {
-            store.voice_participants.update(|list| {
-                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                    p.is_muted = next;
-                }
-            });
-        }
-        spawn_local(async move {
-            let _ = voice_bridge::setMuted(next).await;
-            let _ = api::update_voice_state(
-                channel_id,
-                UpdateVoiceStateRequest {
-                    is_muted: Some(next),
-                    is_deafened: None,
-                    is_speaking: None,
-                },
-            )
-            .await;
-        });
-    };
-
-    let toggle_deafen = move |_| {
-        let next = !store.voice_deafened.get();
-        store.voice_deafened.set(next);
-        voice_bridge::setDeafened(next);
-        if next && !store.voice_muted.get_untracked() {
-            store.voice_muted.set(true);
-            spawn_local(async move {
-                let _ = voice_bridge::setMuted(true).await;
-            });
-        }
-        if let Some(me) = store.current_user.get_untracked() {
-            store.voice_participants.update(|list| {
-                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                    p.is_deafened = next;
-                    if next {
-                        p.is_muted = true;
-                    }
-                }
-            });
-        }
-        spawn_local(async move {
-            let _ = api::update_voice_state(
-                channel_id,
-                UpdateVoiceStateRequest {
-                    is_muted: if next { Some(true) } else { None },
-                    is_deafened: Some(next),
-                    is_speaking: None,
-                },
-            )
-            .await;
-        });
-    };
 
     view! {
         <div class="center-header">
             <div style="display:flex; align-items:center; gap:10px;">
-                <strong>"Ses Kanalı"</strong>
-                <span style="font-size:12px; color:var(--text-secondary);">{move || store.voice_status.get()}</span>
+                <button
+                    type="button"
+                    class="btn btn-surface btn-sm"
+                    on:click=move |_| store.main_screen.set(MainScreen::VoiceChannel { group_id, channel_id })
+                >
+                    "← Geri Dön"
+                </button>
+                <strong>"Ses ve Bas-Konuş Ayarları"</strong>
             </div>
             <button
                 class="icon-btn ghost"
@@ -821,34 +1222,6 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
         </div>
         <div class="center-body">
             {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
-
-            <div class="card" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-                <div>
-                    <strong>"Sesli Sohbet"</strong>
-                    <div style="font-size:12px; color:var(--text-secondary);">
-                        {move || format!("Durum: {}", store.voice_status.get())}
-                    </div>
-                </div>
-                <div style="display:flex; gap:8px;">
-                    {move || if store.active_voice_channel.get() == Some(channel_id) {
-                        view! {
-                            <>
-                                <button class="btn btn-surface btn-sm" on:click=toggle_mute>
-                                    {move || if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }}
-                                </button>
-                                <button class="btn btn-surface btn-sm" on:click=toggle_deafen>
-                                    {move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }}
-                                </button>
-                                <button class="btn btn-danger btn-sm" on:click=leave>"Bağlantıyı Kes"</button>
-                            </>
-                        }.into_any()
-                    } else {
-                        view! {
-                            <button class="btn btn-primary" on:click=join>"Sese Katıl"</button>
-                        }.into_any()
-                    }}
-                </div>
-            </div>
 
             <div class="card">
                 <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
@@ -1112,143 +1485,6 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                         {format!("Bas-Konuş aktif: konuşmak için [{}] tuşuna basılı tutun.", ptt_key.get())}
                     </div>
                 })}
-            </div>
-
-            <div class="card">
-                <h3 style="margin-bottom:10px;">"Bağlı Katılımcılar"</h3>
-                {move || {
-                    if store.voice_participants.get().is_empty() {
-                        view! { <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p> }.into_any()
-                    } else {
-                        view! {
-                            <For
-                                each=move || store.voice_participants.get()
-                                key=|p| p.user.id
-                                children=move |p| {
-                                    let pid = p.user.id;
-                                    let me_id = store.current_user.get_untracked().map(|u| u.id);
-                                    let is_other = Some(pid) != me_id;
-                                    let uid_str = pid.to_string();
-                                    let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
-                                    let vol_pct = RwSignal::new(initial_vol);
-                                    let img_err = RwSignal::new(false);
-                                    let live_state = Memo::new(move |_| {
-                                        store
-                                            .voice_participants
-                                            .get()
-                                            .into_iter()
-                                            .find(|x| x.user.id == pid)
-                                            .map(|x| (x.is_speaking, x.is_muted, x.is_deafened))
-                                            .unwrap_or((false, false, false))
-                                    });
-                                    let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                                    let avatar = p.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
-                                    let display_name = p.user.display_name.clone();
-                                    let username = p.user.username.clone();
-                                    view! {
-                                        <div class="list-row" style=move || {
-                                            if live_state.get().0 {
-                                                "border-color: var(--success);"
-                                            } else {
-                                                ""
-                                            }
-                                        }>
-                                            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-                                                <div class="avatar sm" style=move || {
-                                                    if live_state.get().0 {
-                                                        "box-shadow: 0 0 0 2px var(--success);"
-                                                    } else {
-                                                        ""
-                                                    }
-                                                }>
-                                                    {move || match avatar.clone() {
-                                                        Some(src) if !img_err.get() => view! {
-                                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
-                                                        }.into_any(),
-                                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
-                                                    }}
-                                                </div>
-                                                <div style="min-width:0;">
-                                                    <strong>{display_name.clone()}</strong>
-                                                    <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", username)}</span>
-                                                </div>
-                                            </div>
-                                            <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
-                                                {is_other.then(|| {
-                                                    let uid_for_slider = uid_str.clone();
-                                                    view! {
-                                                        <div
-                                                            style="display:flex; align-items:center; gap:6px; background:var(--bg-elevated, rgba(255,255,255,0.04)); padding:3px 8px; border-radius:6px;"
-                                                            title="Kullanıcı Ses Seviyesi"
-                                                        >
-                                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
-                                                                <path d="M2 6h3l4-3v10L5 10H2z"/>
-                                                                <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
-                                                            </svg>
-                                                            <input
-                                                                type="range"
-                                                                min="0"
-                                                                max="200"
-                                                                step="5"
-                                                                style="width:72px; accent-color:var(--accent); cursor:pointer;"
-                                                                prop:value=move || vol_pct.get().to_string()
-                                                                on:input=move |ev| {
-                                                                    let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
-                                                                    vol_pct.set(val);
-                                                                    voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
-                                                                }
-                                                            />
-                                                            <span style="min-width:34px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
-                                                                {move || format!("{}%", vol_pct.get())}
-                                                            </span>
-                                                        </div>
-                                                    }
-                                                })}
-                                                {move || live_state.get().0.then(|| view! {
-                                                    <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span>
-                                                })}
-                                                {move || {
-                                                    let (_, muted, deafened) = live_state.get();
-                                                    let mic_style = if muted {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
-                                                    } else {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
-                                                    };
-                                                    let deaf_style = if deafened {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
-                                                    } else {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
-                                                    };
-                                                    view! {
-                                                        <>
-                                                            <span style=mic_style title=if muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
-                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
-                                                                    <path d="M3 8a5 5 0 0 0 10 0"/>
-                                                                    <path d="M8 13v2"/>
-                                                                    {muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                                                </svg>
-                                                                {if muted { "Kapalı" } else { "Açık" }}
-                                                            </span>
-                                                            <span style=deaf_style title=if deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
-                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
-                                                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
-                                                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
-                                                                    {deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                                                </svg>
-                                                            </span>
-                                                        </>
-                                                    }
-                                                }}
-                                            </div>
-                                        </div>
-                                    }
-                                }
-                            />
-                        }.into_any()
-                    }
-                }}
             </div>
         </div>
     }
