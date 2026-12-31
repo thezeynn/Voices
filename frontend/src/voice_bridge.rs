@@ -17,6 +17,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
     pub fn playMention();
 
+    #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
+    pub fn playStartup();
+
     #[wasm_bindgen(js_namespace = ["window", "VoicesWindow"])]
     pub fn startDragging();
 

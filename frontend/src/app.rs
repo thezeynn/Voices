@@ -247,6 +247,18 @@ pub fn App() -> impl IntoView {
         }
     });
 
+    // Play startup sound once the app has finished loading its initial screen
+    let startup_sound_played = StoredValue::new(false);
+    Effect::new(move |_| {
+        if !store.auth_checking.get()
+            && startup_error.get().is_none()
+            && !startup_sound_played.get_value()
+        {
+            startup_sound_played.set_value(true);
+            voice_bridge::playStartup();
+        }
+    });
+
     view! {
         <div on:contextmenu=move |ev: web_sys::MouseEvent| ev.prevent_default()>
             <ResizeHandles />

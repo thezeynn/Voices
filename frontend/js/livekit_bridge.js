@@ -140,6 +140,29 @@ window.VoicesAudioFX = (function () {
             tone(783.99, 0.0, 0.11, 0.15);
             tone(1046.50, 0.09, 0.18, 0.16);
         },
+        playStartup: function () {
+            if (window.__voicesStartupPlayed) return;
+            window.__voicesStartupPlayed = true;
+            try {
+                const audio = new Audio("/assets/startup.mp3");
+                audio.volume = 0.85;
+                const p = audio.play();
+                if (p && typeof p.catch === "function") {
+                    p.catch(() => {
+                        const unlock = () => {
+                            window.removeEventListener("pointerdown", unlock, true);
+                            window.removeEventListener("keydown", unlock, true);
+                            try {
+                                audio.currentTime = 0;
+                                audio.play().catch(() => {});
+                            } catch (_) {}
+                        };
+                        window.addEventListener("pointerdown", unlock, true);
+                        window.addEventListener("keydown", unlock, true);
+                    });
+                }
+            } catch (_) {}
+        },
     };
 })();
 
