@@ -15,12 +15,18 @@ pub async fn update_presence(
 ) -> AppResult<StatusCode> {
     let custom = req.custom_status.unwrap_or_default().trim().to_string();
     let status_str = req.status.as_str();
+    let preferred: Option<&str> = match req.status {
+        PresenceStatus::Dnd => Some("dnd"),
+        PresenceStatus::Invisible => Some("invisible"),
+        _ => None,
+    };
 
     sqlx::query(
-        "UPDATE user_presence SET status = $2, custom_status = $3, last_seen_at = NOW(), updated_at = NOW() WHERE user_id = $1",
+        "UPDATE user_presence SET status = $2, preferred_status = $3, custom_status = $4, last_seen_at = NOW(), updated_at = NOW() WHERE user_id = $1",
     )
     .bind(auth.user_id)
     .bind(status_str)
+    .bind(preferred)
     .bind(&custom)
     .execute(&state.db)
     .await?;

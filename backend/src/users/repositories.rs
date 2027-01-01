@@ -63,7 +63,8 @@ pub async fn get_user_summary(
     let row = sqlx::query_as::<_, UserSummaryRow>(
         r#"
         SELECT u.id, u.username, u.email, p.display_name, p.bio, p.avatar_url,
-               pr.status, pr.custom_status, pr.last_seen_at, us.show_online_status
+               CASE WHEN $2 THEN COALESCE(pr.preferred_status, pr.status) ELSE pr.status END AS status,
+               pr.custom_status, pr.last_seen_at, us.show_online_status
         FROM users u
         JOIN user_profiles p ON p.user_id = u.id
         JOIN user_presence pr ON pr.user_id = u.id
@@ -72,6 +73,7 @@ pub async fn get_user_summary(
         "#,
     )
     .bind(user_id)
+    .bind(include_email)
     .fetch_optional(db)
     .await?
     .ok_or_else(|| AppError::NotFound("User not found".into()))?;

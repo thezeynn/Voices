@@ -101,11 +101,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (conn_id, mut rx) = state.ws_hub.register(user_id);
 
-    // Update user_presence to online unless user chose invisible/dnd/idle
+    // Restore preferred_status (dnd/invisible) if set, otherwise default to online
     let _ = sqlx::query(
         r#"
         UPDATE user_presence
-        SET status = CASE WHEN status = 'offline' THEN 'online' ELSE status END,
+        SET status = COALESCE(preferred_status, 'online'),
             last_seen_at = NOW(),
             updated_at = NOW()
         WHERE user_id = $1

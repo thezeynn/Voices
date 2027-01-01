@@ -1011,28 +1011,105 @@ fn MainShell(store: AppStore) -> impl IntoView {
                     </div>
                 })}
 
-                <div class="sidebar-footer">
-                    <button class="user-pill-btn" on:click=move |_| store.main_screen.set(MainScreen::Profile) title="Profili Düzenle">
-                        {move || store.current_user.get().map(|u| {
-                            let initial = u.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                            let avatar = u.avatar_url.map(|url| api::resolve_media_url(&url));
-                            let img_err = RwSignal::new(false);
-                            view! {
-                                <div class="avatar sm">
-                                    {move || match avatar.clone() {
-                                        Some(src) if !img_err.get() => view! {
-                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
-                                        }.into_any(),
-                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
-                                    }}
-                                </div>
-                                <div style="min-width:0; flex:1;">
-                                    <div style="font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{u.display_name}</div>
-                                    <div style="font-size:11px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{format!("@{}", u.username)}</div>
-                                </div>
+                {
+                    let status_menu_open = RwSignal::new(false);
+                    let my_status = Memo::new(move |_| {
+                        store.current_user.get().map(|u| u.status).unwrap_or(voices_shared::PresenceStatus::Offline)
+                    });
+                    let my_profile_info = Memo::new(move |_| {
+                        store.current_user.get().map(|u| (u.display_name, u.username, u.avatar_url))
+                    });
+                    let set_presence = move |new_status: voices_shared::PresenceStatus| {
+                        status_menu_open.set(false);
+                        store.current_user.update(|u_opt| {
+                            if let Some(u) = u_opt {
+                                u.status = new_status;
                             }
-                        })}
-                    </button>
+                        });
+                        spawn_local(async move {
+                            let req = voices_shared::UpdatePresenceRequest {
+                                status: new_status,
+                                custom_status: None,
+                            };
+                            if let Err(e) = api::update_presence(req).await {
+                                store.show_toast(true, format!("Durum güncellenemedi: {e}"));
+                            }
+                        });
+                    };
+                    view! {
+                        <div class="sidebar-footer" style="position:relative;" on:click=move |ev| ev.stop_propagation()>
+                            <div
+                                class="status-picker-popover"
+                                style:display=move || if status_menu_open.get() { "flex" } else { "none" }
+                            >
+                                <button
+                                    type="button"
+                                    class=move || if my_status.get() == voices_shared::PresenceStatus::Online { "status-picker-item active" } else { "status-picker-item" }
+                                    on:click=move |_| set_presence(voices_shared::PresenceStatus::Online)
+                                >
+                                    <span class="status-dot status-online"></span>
+                                    <span>"Çevrimiçi"</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class=move || if my_status.get() == voices_shared::PresenceStatus::Dnd { "status-picker-item active" } else { "status-picker-item" }
+                                    on:click=move |_| set_presence(voices_shared::PresenceStatus::Dnd)
+                                >
+                                    <span class="status-dot status-dnd"></span>
+                                    <span>"Rahatsız Etmeyin"</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class=move || if my_status.get() == voices_shared::PresenceStatus::Invisible { "status-picker-item active" } else { "status-picker-item" }
+                                    on:click=move |_| set_presence(voices_shared::PresenceStatus::Invisible)
+                                >
+                                    <span class="status-dot status-invisible"></span>
+                                    <span>"Görünmez"</span>
+                                </button>
+                            </div>
+                            <div class="user-pill-btn" style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                                <button
+                                    type="button"
+                                    class="avatar-wrap"
+                                    style="background:none; border:none; padding:0; cursor:pointer;"
+                                    title="Çevrimiçi Durumunu Değiştir"
+                                    on:click=move |ev: web_sys::MouseEvent| {
+                                        ev.stop_propagation();
+                                        status_menu_open.update(|v| *v = !*v);
+                                    }
+                                >
+                                    <div class="avatar sm">
+                                        {move || my_profile_info.get().map(|(display_name, _, avatar_url)| {
+                                            let initial = display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                            let avatar = avatar_url.map(|url| api::resolve_media_url(&url));
+                                            let img_err = RwSignal::new(false);
+                                            view! {
+                                                {move || match avatar.clone() {
+                                                    Some(src) if !img_err.get() => view! {
+                                                        <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                    }.into_any(),
+                                                    _ => view! { <span>{initial.clone()}</span> }.into_any(),
+                                                }}
+                                            }
+                                        })}
+                                    </div>
+                                    <span class=move || format!("status-dot status-{}", my_status.get().as_str())></span>
+                                </button>
+                                <button
+                                    type="button"
+                                    style="min-width:0; flex:1; background:none; border:none; padding:0; text-align:left; color:inherit; cursor:pointer;"
+                                    title="Profili Düzenle"
+                                    on:click=move |_| {
+                                        status_menu_open.set(false);
+                                        store.main_screen.set(MainScreen::Profile);
+                                    }
+                                >
+                                    {move || my_profile_info.get().map(|(display_name, username, _)| view! {
+                                        <div style="font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{display_name}</div>
+                                        <div style="font-size:11px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{format!("@{username}")}</div>
+                                    })}
+                                </button>
+                            </div>
                     <button class="icon-btn ghost" title="Ayarlar" on:click=move |_| store.main_screen.set(MainScreen::SettingsApp)>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                             <circle cx="12" cy="12" r="3"/>
@@ -1065,6 +1142,7 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         </svg>
                     </button>
                 </div>
+                }}
             </aside>
 
             // CENTER CONTENT
@@ -1136,13 +1214,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                 view! {
                                                     <div class="list-row" style="cursor:pointer;" on:click=move |_| open_dm(cid)>
                                                         <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-                                                            <div class="avatar sm">
-                                                                {match avatar {
-                                                                    Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                                    None => view! { <span>{initial}</span> }.into_any(),
-                                                                }}
+                                                            <div class="avatar-wrap">
+                                                                <div class="avatar sm">
+                                                                    {match avatar {
+                                                                        Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                        None => view! { <span>{initial}</span> }.into_any(),
+                                                                    }}
+                                                                </div>
+                                                                <span class=st_class></span>
                                                             </div>
-                                                            <span class=st_class></span>
                                                             <div style="min-width:0; flex:1;">
                                                                 <div style="display:flex; align-items:baseline; gap:8px;">
                                                                     <strong>{c.peer.display_name}</strong>
@@ -1333,8 +1413,16 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                     </div>
                                 }.into_any()
                             } else {
+                                let my_info = store.current_user.get().map(|u| (u.id, u.status));
                                 match store.active_group.get() {
-                                    Some(detail) => {
+                                    Some(mut detail) => {
+                                        if let Some((me_id, me_status)) = my_info {
+                                            for m in &mut detail.members {
+                                                if m.user.id == me_id {
+                                                    m.user.status = me_status;
+                                                }
+                                            }
+                                        }
                                         let (online_members, offline_members): (Vec<_>, Vec<_>) = detail
                                             .members
                                             .into_iter()
@@ -1378,13 +1466,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                     }
                                                                 >
                                                                     <span style="display:flex; align-items:center; gap:9px; min-width:0;">
-                                                                        <div class="avatar sm">
-                                                                            {match avatar {
-                                                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                                                None => view! { <span>{initial}</span> }.into_any(),
-                                                                            }}
+                                                                        <div class="avatar-wrap">
+                                                                            <div class="avatar sm">
+                                                                                {match avatar {
+                                                                                    Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                    None => view! { <span>{initial}</span> }.into_any(),
+                                                                                }}
+                                                                            </div>
+                                                                            <span class=st></span>
                                                                         </div>
-                                                                        <span class=st></span>
                                                                         <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{m.user.display_name}</span>
                                                                     </span>
                                                                     <span style="font-size:11px; color:var(--text-muted);">{m.role.as_str()}</span>
@@ -1419,13 +1509,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                     }
                                                                 >
                                                                     <span style="display:flex; align-items:center; gap:9px; min-width:0;">
-                                                                        <div class="avatar sm">
-                                                                            {match avatar {
-                                                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                                                None => view! { <span>{initial}</span> }.into_any(),
-                                                                            }}
+                                                                        <div class="avatar-wrap">
+                                                                            <div class="avatar sm">
+                                                                                {match avatar {
+                                                                                    Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                    None => view! { <span>{initial}</span> }.into_any(),
+                                                                                }}
+                                                                            </div>
+                                                                            <span class=st></span>
                                                                         </div>
-                                                                        <span class=st></span>
                                                                         <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{m.user.display_name}</span>
                                                                     </span>
                                                                     <span style="font-size:11px; color:var(--text-muted);">{m.role.as_str()}</span>
@@ -1483,13 +1575,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                                 }
                                                                             >
                                                                                 <span style="display:flex; align-items:center; gap:9px; min-width:0;">
-                                                                                    <div class="avatar sm">
-                                                                                        {match avatar {
-                                                                                            Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                                                            None => view! { <span>{initial}</span> }.into_any(),
-                                                                                        }}
+                                                                                    <div class="avatar-wrap">
+                                                                                        <div class="avatar sm">
+                                                                                            {match avatar {
+                                                                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                                None => view! { <span>{initial}</span> }.into_any(),
+                                                                                            }}
+                                                                                        </div>
+                                                                                        <span class=st></span>
                                                                                     </div>
-                                                                                    <span class=st></span>
                                                                                     <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{f.display_name}</span>
                                                                                 </span>
                                                                             </div>
@@ -1523,13 +1617,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                                 }
                                                                             >
                                                                                 <span style="display:flex; align-items:center; gap:9px; min-width:0;">
-                                                                                    <div class="avatar sm">
-                                                                                        {match avatar {
-                                                                                            Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                                                                            None => view! { <span>{initial}</span> }.into_any(),
-                                                                                        }}
+                                                                                    <div class="avatar-wrap">
+                                                                                        <div class="avatar sm">
+                                                                                            {match avatar {
+                                                                                                Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                                                None => view! { <span>{initial}</span> }.into_any(),
+                                                                                            }}
+                                                                                        </div>
+                                                                                        <span class=st></span>
                                                                                     </div>
-                                                                                    <span class=st></span>
                                                                                     <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{f.display_name}</span>
                                                                                 </span>
                                                                             </div>

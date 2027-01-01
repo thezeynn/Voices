@@ -346,12 +346,57 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                     }
                 }
             });
+            store.active_group.update(|g_opt| {
+                if let Some(g) = g_opt {
+                    for m in &mut g.members {
+                        if m.user.id == user_id {
+                            m.user.status = status;
+                            m.user.custom_status = custom_status.clone();
+                        }
+                    }
+                }
+            });
+            store.group_cache.update(|cache| {
+                for g in cache.values_mut() {
+                    for m in &mut g.members {
+                        if m.user.id == user_id {
+                            m.user.status = status;
+                            m.user.custom_status = custom_status.clone();
+                        }
+                    }
+                }
+            });
         }
         WsEvent::UserOffline { user_id } => {
             store.friends.update(|f| {
                 for friend in &mut f.friends {
                     if friend.id == user_id {
                         friend.status = voices_shared::PresenceStatus::Offline;
+                    }
+                }
+            });
+            store.conversations.update(|convs| {
+                for c in convs {
+                    if c.peer.id == user_id {
+                        c.peer.status = voices_shared::PresenceStatus::Offline;
+                    }
+                }
+            });
+            store.active_group.update(|g_opt| {
+                if let Some(g) = g_opt {
+                    for m in &mut g.members {
+                        if m.user.id == user_id {
+                            m.user.status = voices_shared::PresenceStatus::Offline;
+                        }
+                    }
+                }
+            });
+            store.group_cache.update(|cache| {
+                for g in cache.values_mut() {
+                    for m in &mut g.members {
+                        if m.user.id == user_id {
+                            m.user.status = voices_shared::PresenceStatus::Offline;
+                        }
                     }
                 }
             });

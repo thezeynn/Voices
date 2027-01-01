@@ -586,7 +586,9 @@ pub fn ChatView(
             <div class="message-list">
                 {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
                 {move || {
-                    let me_id = store.current_user.get().map(|u| u.id);
+                    let me_id_memo = Memo::new(move |_| store.current_user.get().map(|u| u.id));
+                    let my_avatar_memo = Memo::new(move |_| store.current_user.get().and_then(|u| u.avatar_url));
+                    let me_id = me_id_memo.get();
                     let visible_limit = RwSignal::new(80_usize);
                     view! {
                         {move || {
@@ -696,7 +698,7 @@ pub fn ChatView(
                                         <div class="avatar">
                                             {move || {
                                                 let url_opt = if is_mine {
-                                                    store.current_user.get().and_then(|u| u.avatar_url).or_else(|| fallback_avatar.clone())
+                                                    my_avatar_memo.get().or_else(|| fallback_avatar.clone())
                                                 } else {
                                                     fallback_avatar.clone()
                                                 };
@@ -1069,14 +1071,15 @@ pub fn ChatView(
                         }
                     />
                     <button
-                        class=move || if send_anim.get() { "btn btn-primary btn-sm btn-send-anim" } else { "btn btn-primary btn-sm" }
+                        class=move || if send_anim.get() { "btn btn-primary btn-send-icon btn-send-anim" } else { "btn btn-primary btn-send-icon" }
                         type="submit"
+                        title="Gönder"
+                        aria-label="Gönder"
                     >
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:14px; height:14px;">
-                            <line x1="22" y1="2" x2="11" y2="13"/>
-                            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:17px; height:17px;">
+                            <path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/>
+                            <path d="M6 12h16"/>
                         </svg>
-                        <span>"Gönder"</span>
                     </button>
                 </div>
             </div>

@@ -257,8 +257,7 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
         let Some(next) = updated_opt else { return };
         let my_gen = save_gen.try_get_untracked().unwrap_or(0).wrapping_add(1);
         let _ = save_gen.try_set(my_gen);
-        let _ = status.try_set(Some("Ayarlar kaydedildi".into()));
-        store.show_toast(false, "Ayarlar kaydedildi");
+        let _ = status.try_set(None);
         spawn_local(async move {
             match api::update_settings(next).await {
                 Ok(server_settings) => {
@@ -275,6 +274,35 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
             }
         });
     };
+
+    fn animated_toggle(
+        checked: impl Fn() -> bool + Send + Sync + 'static,
+        on_change: impl Fn(bool) + Send + Sync + 'static,
+    ) -> impl IntoView {
+        view! {
+            <span class="toggle-switch">
+                <input
+                    type="checkbox"
+                    prop:checked=checked
+                    on:change=move |ev| on_change(event_target_checked(&ev))
+                />
+                <span class="toggle-track" aria-hidden="true">
+                    <span class="toggle-icon-on">
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="width:12px; height:12px;">
+                            <polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/>
+                        </svg>
+                    </span>
+                    <span class="toggle-icon-off">
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="width:11px; height:11px;">
+                            <line x1="4" y1="4" x2="12" y2="12"/>
+                            <line x1="12" y1="4" x2="4" y2="12"/>
+                        </svg>
+                    </span>
+                    <span class="toggle-thumb"></span>
+                </span>
+            </span>
+        }
+    }
 
     view! {
         <div class="center-header">
@@ -295,39 +323,31 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                         <h3 style="margin-bottom:12px;">"Bildirim Tercihleri"</h3>
                         <label class="list-row">
                             <span>"Direkt Mesajlar"</span>
-                            <input type="checkbox"
-                                prop:checked=move || store.settings.get().map(|s| s.notify_direct_messages).unwrap_or(false)
-                                on:change=move |ev| {
-                                    let checked = event_target_checked(&ev);
-                                    apply_setting(Box::new(move |s| s.notify_direct_messages = checked));
-                                } />
+                            {animated_toggle(
+                                move || store.settings.get().map(|s| s.notify_direct_messages).unwrap_or(false),
+                                move |checked| apply_setting(Box::new(move |s| s.notify_direct_messages = checked)),
+                            )}
                         </label>
                         <label class="list-row">
                             <span>"Grup Mesajları"</span>
-                            <input type="checkbox"
-                                prop:checked=move || store.settings.get().map(|s| s.notify_group_messages).unwrap_or(false)
-                                on:change=move |ev| {
-                                    let checked = event_target_checked(&ev);
-                                    apply_setting(Box::new(move |s| s.notify_group_messages = checked));
-                                } />
+                            {animated_toggle(
+                                move || store.settings.get().map(|s| s.notify_group_messages).unwrap_or(false),
+                                move |checked| apply_setting(Box::new(move |s| s.notify_group_messages = checked)),
+                            )}
                         </label>
                         <label class="list-row">
                             <span>"Arkadaşlık İstekleri"</span>
-                            <input type="checkbox"
-                                prop:checked=move || store.settings.get().map(|s| s.notify_friend_requests).unwrap_or(false)
-                                on:change=move |ev| {
-                                    let checked = event_target_checked(&ev);
-                                    apply_setting(Box::new(move |s| s.notify_friend_requests = checked));
-                                } />
+                            {animated_toggle(
+                                move || store.settings.get().map(|s| s.notify_friend_requests).unwrap_or(false),
+                                move |checked| apply_setting(Box::new(move |s| s.notify_friend_requests = checked)),
+                            )}
                         </label>
                         <label class="list-row">
                             <span>"Bahsetmeler (@etiket · Sesli & Görev Çubuğu Uyarısı)"</span>
-                            <input type="checkbox"
-                                prop:checked=move || store.settings.get().map(|s| s.notify_mentions).unwrap_or(false)
-                                on:change=move |ev| {
-                                    let checked = event_target_checked(&ev);
-                                    apply_setting(Box::new(move |s| s.notify_mentions = checked));
-                                } />
+                            {animated_toggle(
+                                move || store.settings.get().map(|s| s.notify_mentions).unwrap_or(false),
+                                move |checked| apply_setting(Box::new(move |s| s.notify_mentions = checked)),
+                            )}
                         </label>
                     </div>
                     })}
@@ -338,21 +358,17 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                         <h3 style="margin-bottom:12px;">"Gizlilik ve Güvenlik"</h3>
                         <label class="list-row">
                             <span>"Çevrimiçi Durumunu Göster"</span>
-                            <input type="checkbox"
-                                prop:checked=move || store.settings.get().map(|s| s.show_online_status).unwrap_or(false)
-                                on:change=move |ev| {
-                                    let checked = event_target_checked(&ev);
-                                    apply_setting(Box::new(move |s| s.show_online_status = checked));
-                                } />
+                            {animated_toggle(
+                                move || store.settings.get().map(|s| s.show_online_status).unwrap_or(false),
+                                move |checked| apply_setting(Box::new(move |s| s.show_online_status = checked)),
+                            )}
                         </label>
                         <label class="list-row">
                             <span>"Arkadaş Olmayanlardan DM'e İzin Ver"</span>
-                            <input type="checkbox"
-                                prop:checked=move || store.settings.get().map(|s| s.allow_dm_from_non_friends).unwrap_or(false)
-                                on:change=move |ev| {
-                                    let checked = event_target_checked(&ev);
-                                    apply_setting(Box::new(move |s| s.allow_dm_from_non_friends = checked));
-                                } />
+                            {animated_toggle(
+                                move || store.settings.get().map(|s| s.allow_dm_from_non_friends).unwrap_or(false),
+                                move |checked| apply_setting(Box::new(move |s| s.allow_dm_from_non_friends = checked)),
+                            )}
                         </label>
                     </div>
                     })}
@@ -362,21 +378,18 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                         <h3 style="margin-bottom:12px;">"Uygulama ve Durum"</h3>
                         <label class="list-row" style="margin-bottom:14px;">
                             <span>"Windows açılışında otomatik başlat (Sistem tepsisinde gizli)"</span>
-                            <input type="checkbox"
-                                prop:checked=move || autostart_enabled.get()
-                                on:change=move |ev| {
-                                    let checked = event_target_checked(&ev);
+                            {animated_toggle(
+                                move || autostart_enabled.get(),
+                                move |checked| {
                                     autostart_enabled.set(checked);
                                     spawn_local(async move {
-                                        match crate::voice_bridge::setAutostartEnabled(checked).await {
-                                            Ok(_) => store.show_toast(false, if checked { "Windows başlangıcına eklendi" } else { "Windows başlangıcından kaldırıldı" }),
-                                            Err(_) => {
-                                                autostart_enabled.set(!checked);
-                                                store.show_toast(true, "Başlangıç ayarı güncellenemedi");
-                                            }
+                                        if crate::voice_bridge::setAutostartEnabled(checked).await.is_err() {
+                                            autostart_enabled.set(!checked);
+                                            store.show_toast(true, "Başlangıç ayarı güncellenemedi");
                                         }
                                     });
-                                } />
+                                },
+                            )}
                         </label>
                         {move || store.settings.get().is_some().then(|| view! {
                         <div class="form-field">

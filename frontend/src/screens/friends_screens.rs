@@ -71,6 +71,16 @@ fn render_user_avatar(user: &voices_shared::UserSummary) -> impl IntoView {
     }
 }
 
+fn render_user_avatar_with_status(user: &voices_shared::UserSummary) -> impl IntoView {
+    let status_class = format!("status-dot status-{}", user.status.as_str());
+    view! {
+        <div class="avatar-wrap">
+            {render_user_avatar(user)}
+            <span class=status_class></span>
+        </div>
+    }
+}
+
 #[component]
 pub fn UserProfileModal(
     store: AppStore,
@@ -98,11 +108,21 @@ pub fn UserProfileModal(
                         menu_open.set(false);
                     }>
                         <div style="display:flex; align-items:center; gap:12px;">
-                            <div class="avatar">
-                                {match avatar {
-                                    Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
-                                    None => view! { <span>{initial}</span> }.into_any(),
-                                }}
+                            <div class="avatar-wrap">
+                                <div class="avatar">
+                                    {match avatar {
+                                        Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                        None => view! { <span>{initial}</span> }.into_any(),
+                                    }}
+                                </div>
+                                <span class=move || {
+                                    let st = if is_me {
+                                        store.current_user.get().map(|me| me.status).unwrap_or(u.status)
+                                    } else {
+                                        u.status
+                                    };
+                                    format!("status-dot status-{}", st.as_str())
+                                }></span>
                             </div>
                             <div style="min-width:0; flex:1;">
                                 <div style="font-weight:700; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{u.display_name}</div>
@@ -493,7 +513,6 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                 let u_click = u.clone();
                                 let u_menu = u.clone();
                                 let u_ctx = u.clone();
-                                let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
                                     <div
                                         class="list-row"
@@ -507,8 +526,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                             invite_status.set(None);
                                             invite_target.set(Some(u_click.clone()));
                                         }>
-                                            {render_user_avatar(&u)}
-                                            <span class=status_class></span>
+                                            {render_user_avatar_with_status(&u)}
                                             <div>
                                                 <strong>{u.display_name}</strong>
                                                 <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
@@ -657,7 +675,6 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                 let u_click = u.clone();
                                 let u_menu = u.clone();
                                 let u_ctx = u.clone();
-                                let status_class = format!("status-dot status-{}", u.status.as_str());
                                 view! {
                                     <div
                                         class="list-row"
@@ -671,8 +688,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                                             invite_status.set(None);
                                             invite_target.set(Some(u_click.clone()));
                                         }>
-                                            {render_user_avatar(&u)}
-                                            <span class=status_class></span>
+                                            {render_user_avatar_with_status(&u)}
                                             <div>
                                                 <strong>{u.display_name}</strong>
                                                 <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", u.username)}</span>
