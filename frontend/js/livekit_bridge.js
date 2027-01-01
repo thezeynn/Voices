@@ -44,12 +44,47 @@ window.VoicesWindow = (function () {
     };
 })();
 
-// Block F5 and Ctrl/Cmd+R page reload inside the desktop app
+// Block browser accelerator keys (F1-F12 panels, Ctrl+F/P/R/S/U, etc.) and Tab focus jumping
 document.addEventListener("keydown", function (e) {
-    if (
+    if (e.key === "Tab") {
+        // Prevent browser focus traversal across buttons/controls without stopping
+        // propagation so in-app handlers (e.g. @mention autocomplete) still work.
+        e.preventDefault();
+        return;
+    }
+
+    const ctrlOrMeta = e.ctrlKey || e.metaKey;
+    const keyLower = (e.key || "").toLowerCase();
+
+    const isBlockedFunctionKey =
+        e.key === "F1" ||
+        e.key === "F3" ||
         e.key === "F5" ||
-        ((e.ctrlKey || e.metaKey) && (e.key === "r" || e.key === "R"))
-    ) {
+        e.key === "F6" ||
+        e.key === "F7" ||
+        e.key === "F10" ||
+        e.key === "F11" ||
+        e.key === "F12";
+
+    const isBlockedCtrlShortcut =
+        ctrlOrMeta &&
+        (keyLower === "f" ||
+            keyLower === "g" ||
+            keyLower === "h" ||
+            keyLower === "j" ||
+            keyLower === "o" ||
+            keyLower === "p" ||
+            keyLower === "r" ||
+            keyLower === "s" ||
+            keyLower === "u" ||
+            (e.shiftKey && (keyLower === "i" || keyLower === "j" || keyLower === "c")));
+
+    const isBlockedNavShortcut =
+        (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
+        e.key === "BrowserBack" ||
+        e.key === "BrowserForward";
+
+    if (isBlockedFunctionKey || isBlockedCtrlShortcut || isBlockedNavShortcut) {
         e.preventDefault();
         e.stopPropagation();
     }

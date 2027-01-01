@@ -194,13 +194,19 @@ pub fn run() {
                 #[cfg(target_os = "windows")]
                 {
                     use webview2_com::Microsoft::Web::WebView2::Win32::{
-                        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                        ICoreWebView2Settings3, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
                         COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
                         COREWEBVIEW2_PERMISSION_STATE_ALLOW,
                     };
                     use webview2_com::PermissionRequestedEventHandler;
+                    use windows::core::Interface;
                     let _ = win.with_webview(|webview| unsafe {
                         if let Ok(core) = webview.controller().CoreWebView2() {
+                            if let Ok(settings) = core.Settings() {
+                                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                                }
+                            }
                             let mut token = 0i64;
                             let handler = PermissionRequestedEventHandler::create(Box::new(
                                 move |_sender, args| {
