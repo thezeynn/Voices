@@ -6,8 +6,10 @@
     --bg-sidebar: #101217;
     --bg-surface: #1B1F27;
     --bg-surface-hover: #242934;
+    --bg-elevated: #181B20;
     --border-color: rgba(255, 255, 255, 0.07);
     --border-strong: rgba(255, 255, 255, 0.13);
+    --border: var(--border-color);
     --text-primary: #F2F4F8;
     --text-secondary: #949BA4;
     --text-muted: #686F7A;
@@ -22,6 +24,14 @@
     --radius-lg: 14px;
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
     --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --toggle-track-off: #8b949e;
+    --toggle-track-off-border: rgba(255, 255, 255, 0.08);
+    --toggle-track-on: #13221b;
+    --toggle-track-on-border: rgba(0, 230, 118, 0.35);
+    --toggle-thumb-off: #5b636b;
+    --toggle-icon-off: #ffffff;
+    --toggle-icon-on: var(--accent);
 }
 
 [data-theme="light"] {
@@ -31,8 +41,10 @@
     --bg-sidebar: #EBEDF0;
     --bg-surface: #E3E5E8;
     --bg-surface-hover: #D7DADF;
+    --bg-elevated: #FFFFFF;
     --border-color: rgba(0, 0, 0, 0.08);
     --border-strong: rgba(0, 0, 0, 0.15);
+    --border: var(--border-color);
     --text-primary: #111318;
     --text-secondary: #4E5058;
     --text-muted: #6D727E;
@@ -44,6 +56,14 @@
     --warning: #D99B26;
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.08);
     --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.12);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.14);
+    --toggle-track-off: #D0D4DA;
+    --toggle-track-off-border: rgba(0, 0, 0, 0.12);
+    --toggle-track-on: rgba(16, 201, 75, 0.16);
+    --toggle-track-on-border: rgba(16, 201, 75, 0.45);
+    --toggle-thumb-off: #FFFFFF;
+    --toggle-icon-off: #5C6370;
+    --toggle-icon-on: #0B9E3A;
 }
 
 * {
@@ -142,6 +162,9 @@ textarea {
 .btn-ghost:hover {
     background: rgba(255, 255, 255, 0.06);
     color: var(--text-primary);
+}
+[data-theme="light"] .btn-ghost:hover {
+    background: rgba(0, 0, 0, 0.06);
 }
 
 .btn-danger {
@@ -586,6 +609,9 @@ input[type="password"]::-ms-clear {
     justify-content: space-between;
     gap: 8px;
 }
+[data-theme="light"] .sidebar-footer {
+    background: rgba(0, 0, 0, 0.05);
+}
 
 .user-pill-btn {
     display: flex;
@@ -728,6 +754,9 @@ input[type="password"]::-ms-clear {
 }
 .message-row:hover {
     background: rgba(255, 255, 255, 0.03);
+}
+[data-theme="light"] .message-row:hover {
+    background: rgba(0, 0, 0, 0.03);
 }
 
 .message-row .message-actions {
@@ -1097,6 +1126,9 @@ input[type="password"]::-ms-clear {
     background: rgba(255, 255, 255, 0.09);
     color: var(--text-primary);
 }
+[data-theme="light"] .context-menu-item:hover {
+    background: var(--bg-surface);
+}
 
 .context-menu-item.danger {
     color: var(--danger);
@@ -1382,8 +1414,8 @@ input[type="password"]::-ms-clear {
     width: 54px;
     height: 26px;
     border-radius: 7px;
-    background: #8b949e;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--toggle-track-off);
+    border: 1px solid var(--toggle-track-off-border);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1394,9 +1426,9 @@ input[type="password"]::-ms-clear {
 }
 
 .toggle-switch input:checked + .toggle-track {
-    background: #13221b;
-    border-color: rgba(0, 230, 118, 0.35);
-    box-shadow: 0 0 10px rgba(0, 230, 118, 0.14);
+    background: var(--toggle-track-on);
+    border-color: var(--toggle-track-on-border);
+    box-shadow: 0 0 10px var(--accent-soft);
 }
 
 .toggle-switch input:focus-visible + .toggle-track {
@@ -1411,10 +1443,13 @@ input[type="password"]::-ms-clear {
     width: 24px;
     height: 20px;
     border-radius: 5px;
-    background: #5b636b;
+    background: var(--toggle-thumb-off);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
     transition: transform 0.24s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.24s ease;
     z-index: 2;
+}
+[data-theme="light"] .toggle-thumb {
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
 .toggle-switch input:checked + .toggle-track .toggle-thumb {
@@ -1435,13 +1470,13 @@ input[type="password"]::-ms-clear {
 }
 
 .toggle-icon-on {
-    color: var(--accent);
+    color: var(--toggle-icon-on);
     opacity: 0;
     transform: scale(0.75);
 }
 
 .toggle-icon-off {
-    color: #ffffff;
+    color: var(--toggle-icon-off);
     opacity: 1;
     transform: scale(1);
 }
@@ -1462,11 +1497,11 @@ input[type="password"]::-ms-clear {
     left: 10px;
     bottom: calc(100% + 8px);
     width: 215px;
-    background: var(--bg-elevated, #181b20);
+    background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
     border-radius: 10px;
     padding: 6px;
-    box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.45));
+    box-shadow: var(--shadow-lg);
     z-index: 120;
     display: flex;
     flex-direction: column;
