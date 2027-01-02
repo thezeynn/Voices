@@ -314,8 +314,15 @@ window.VoicesScreenShare = (function () {
             }
 
             const AgoraRTC = window.AgoraRTC;
-            const c = await ensureJoined(appId, channelName, userId, token);
             await stopShareInternal();
+            if (joinedChannel && (joinedChannel !== channelName || joinedAppId !== appId)) {
+                remoteTracks.clear();
+                if (client) {
+                    try { await client.leave(); } catch (_) {}
+                }
+                joinedChannel = null;
+                joinedAppId = null;
+            }
 
             const canvas = document.createElement("canvas");
             canvas.width = 1280;
@@ -345,10 +352,19 @@ window.VoicesScreenShare = (function () {
                 }
             });
 
-            await tauriInvoke("start_native_capture", {
+            const joinPromise = ensureJoined(appId, channelName, userId, token);
+            const capturePromise = tauriInvoke("start_native_capture", {
                 sourceId,
                 onFrame: channel,
             });
+            const audioPromise = shareAudio
+                ? setupLoopbackAudioTrack(AgoraRTC, sourceId).catch((err) => {
+                    console.warn("WASAPI loopback audio unavailable, continuing video-only:", err);
+                    return null;
+                })
+                : Promise.resolve(null);
+
+            const [c, , aTrack] = await Promise.all([joinPromise, capturePromise, audioPromise]);
 
             const stream = canvas.captureStream(30);
             nativeStream = stream;
@@ -364,14 +380,9 @@ window.VoicesScreenShare = (function () {
             });
             localTrack = track;
             const tracksToPublish = [track];
-            if (shareAudio) {
-                try {
-                    const aTrack = await setupLoopbackAudioTrack(AgoraRTC, sourceId);
-                    localAudioTrack = aTrack;
-                    tracksToPublish.push(aTrack);
-                } catch (err) {
-                    console.warn("WASAPI loopback audio unavailable, continuing video-only:", err);
-                }
+            if (aTrack) {
+                localAudioTrack = aTrack;
+                tracksToPublish.push(aTrack);
             }
             await c.publish(tracksToPublish);
             return true;

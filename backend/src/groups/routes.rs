@@ -7,6 +7,7 @@ use crate::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(handlers::list_groups).post(handlers::create_group))
+        .route("/details", get(handlers::list_group_details))
         .route("/invitations", get(handlers::list_invitations))
         .route(
             "/invitations/{invitation_id}/accept",

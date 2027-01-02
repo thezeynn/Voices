@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
@@ -7,7 +9,7 @@ use voices_shared::{
 };
 
 use crate::error::{AppError, AppResult};
-use crate::users::repositories::get_user_summary;
+use crate::users::repositories::{get_user_summaries, get_user_summary};
 
 pub struct MemberPerms {
     pub role: GroupRole,
@@ -222,6 +224,207 @@ pub async fn get_group_dto(db: &PgPool, user_id: Uuid, group_id: Uuid) -> AppRes
         member_count: r.member_count,
         created_at: r.created_at,
     })
+}
+
+#[derive(Debug, FromRow)]
+struct GroupMemberBatchRow {
+    group_id: Uuid,
+    user_id: Uuid,
+    role: String,
+    can_manage_channels: bool,
+    can_invite_members: bool,
+    can_remove_members: bool,
+    joined_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct ChannelMemberMetaRow {
+    channel_id: Uuid,
+    is_muted: bool,
+}
+
+#[derive(Debug, FromRow)]
+struct ChannelUnreadRow {
+    channel_id: Uuid,
+    unread_count: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct VoiceSessionBatchRow {
+    channel_id: Uuid,
+    user_id: Uuid,
+    is_muted: bool,
+    is_deafened: bool,
+    is_speaking: bool,
+    joined_at: DateTime<Utc>,
+}
+
+pub async fn list_group_details(db: &PgPool, user_id: Uuid) -> AppResult<Vec<GroupDetailDto>> {
+    let groups = list_user_groups(db, user_id).await?;
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let group_ids: Vec<Uuid> = groups.iter().map(|g| g.id).collect();
+    let (member_rows, chan_rows) = tokio::try_join!(
+        async {
+            sqlx::query_as::<_, GroupMemberBatchRow>(
+                "SELECT group_id, user_id, role, can_manage_channels, can_invite_members, can_remove_members, joined_at FROM group_members WHERE group_id = ANY($1) ORDER BY joined_at ASC",
+            )
+            .bind(&group_ids)
+            .fetch_all(db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, ChannelRow>(
+                "SELECT id, group_id, name, topic, channel_type, position, is_private, created_at FROM channels WHERE group_id = ANY($1) ORDER BY position ASC, created_at ASC",
+            )
+            .bind(&group_ids)
+            .fetch_all(db)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
+
+    let chan_ids: Vec<Uuid> = chan_rows.iter().map(|c| c.id).collect();
+    let voice_chan_ids: Vec<Uuid> = chan_rows
+        .iter()
+        .filter(|c| c.channel_type == "voice")
+        .map(|c| c.id)
+        .collect();
+
+    let (cm_rows, unread_rows, voice_rows) = if chan_ids.is_empty() {
+        (Vec::new(), Vec::new(), Vec::new())
+    } else {
+        tokio::try_join!(
+            async {
+                sqlx::query_as::<_, ChannelMemberMetaRow>(
+                    "SELECT channel_id, is_muted FROM channel_members WHERE channel_id = ANY($1) AND user_id = $2",
+                )
+                .bind(&chan_ids)
+                .bind(user_id)
+                .fetch_all(db)
+                .await
+                .map_err(AppError::from)
+            },
+            async {
+                sqlx::query_as::<_, ChannelUnreadRow>(
+                    r#"
+                    SELECT m.channel_id, COUNT(*)::BIGINT AS unread_count
+                    FROM messages m
+                    LEFT JOIN channel_members cm
+                      ON cm.channel_id = m.channel_id AND cm.user_id = $2
+                    WHERE m.channel_id = ANY($1)
+                      AND m.sender_id <> $2
+                      AND m.deleted_at IS NULL
+                      AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
+                    GROUP BY m.channel_id
+                    "#,
+                )
+                .bind(&chan_ids)
+                .bind(user_id)
+                .fetch_all(db)
+                .await
+                .map_err(AppError::from)
+            },
+            async {
+                if voice_chan_ids.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    sqlx::query_as::<_, VoiceSessionBatchRow>(
+                        "SELECT channel_id, user_id, is_muted, is_deafened, is_speaking, joined_at FROM voice_sessions WHERE channel_id = ANY($1) AND left_at IS NULL ORDER BY joined_at ASC",
+                    )
+                    .bind(&voice_chan_ids)
+                    .fetch_all(db)
+                    .await
+                    .map_err(AppError::from)
+                }
+            },
+        )?
+    };
+
+    let mut seen_users = HashSet::new();
+    let mut all_user_ids = Vec::new();
+    for m in &member_rows {
+        if seen_users.insert(m.user_id) {
+            all_user_ids.push(m.user_id);
+        }
+    }
+    for v in &voice_rows {
+        if seen_users.insert(v.user_id) {
+            all_user_ids.push(v.user_id);
+        }
+    }
+    let user_map = get_user_summaries(db, &all_user_ids).await?;
+
+    let mut members_by_group: HashMap<Uuid, Vec<GroupMemberDto>> = HashMap::new();
+    for m in member_rows {
+        if let Some(user) = user_map.get(&m.user_id).cloned() {
+            members_by_group.entry(m.group_id).or_default().push(GroupMemberDto {
+                user,
+                role: GroupRole::from_str_lossy(&m.role),
+                can_manage_channels: m.can_manage_channels,
+                can_invite_members: m.can_invite_members,
+                can_remove_members: m.can_remove_members,
+                joined_at: m.joined_at,
+            });
+        }
+    }
+
+    let muted_map: HashMap<Uuid, bool> = cm_rows
+        .into_iter()
+        .map(|r| (r.channel_id, r.is_muted))
+        .collect();
+    let unread_map: HashMap<Uuid, i64> = unread_rows
+        .into_iter()
+        .map(|r| (r.channel_id, r.unread_count))
+        .collect();
+
+    let mut voice_by_chan: HashMap<Uuid, Vec<VoiceParticipantDto>> = HashMap::new();
+    for v in voice_rows {
+        if let Some(user) = user_map.get(&v.user_id).cloned() {
+            voice_by_chan.entry(v.channel_id).or_default().push(VoiceParticipantDto {
+                user,
+                is_muted: v.is_muted,
+                is_deafened: v.is_deafened,
+                is_speaking: v.is_speaking,
+                joined_at: v.joined_at,
+            });
+        }
+    }
+
+    let mut chans_by_group: HashMap<Uuid, Vec<ChannelDto>> = HashMap::new();
+    for c in chan_rows {
+        let unread_count = unread_map.get(&c.id).copied().unwrap_or(0);
+        let is_muted = muted_map.get(&c.id).copied().unwrap_or(false);
+        let voice_participants = voice_by_chan.remove(&c.id).unwrap_or_default();
+        chans_by_group.entry(c.group_id).or_default().push(ChannelDto {
+            id: c.id,
+            group_id: c.group_id,
+            name: c.name,
+            topic: c.topic,
+            channel_type: ChannelType::from_str_lossy(&c.channel_type),
+            position: c.position,
+            is_private: c.is_private,
+            unread_count,
+            is_muted,
+            voice_participants,
+            created_at: c.created_at,
+        });
+    }
+
+    let mut out = Vec::with_capacity(groups.len());
+    for g in groups {
+        let members = members_by_group.remove(&g.id).unwrap_or_default();
+        let channels = chans_by_group.remove(&g.id).unwrap_or_default();
+        out.push(GroupDetailDto {
+            group: g,
+            members,
+            channels,
+        });
+    }
+    Ok(out)
 }
 
 pub async fn get_group_detail(

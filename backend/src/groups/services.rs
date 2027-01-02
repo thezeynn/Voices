@@ -16,6 +16,10 @@ pub async fn list_groups(db: &PgPool, user_id: Uuid) -> AppResult<Vec<GroupDto>>
     repositories::list_user_groups(db, user_id).await
 }
 
+pub async fn list_group_details(db: &PgPool, user_id: Uuid) -> AppResult<Vec<GroupDetailDto>> {
+    repositories::list_group_details(db, user_id).await
+}
+
 pub async fn create_group(
     state: &AppState,
     owner_id: Uuid,

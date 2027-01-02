@@ -983,6 +983,20 @@ pub fn reconnect_voice_channel(store: AppStore, channel_id: Uuid) {
         next
     });
     store.voice_status.set("Yeniden bağlanıyor...".into());
+    if let Some(me) = store.current_user.get_untracked() {
+        store.voice_participants.update(|list| {
+            if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                p.is_speaking = false;
+            }
+        });
+        store.voice_channel_participants.update(|map| {
+            if let Some(list) = map.get_mut(&channel_id) {
+                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                    p.is_speaking = false;
+                }
+            }
+        });
+    }
     spawn_voice_channel_connect(store, channel_id, my_gen, None);
 }
 
@@ -1010,6 +1024,12 @@ fn spawn_voice_channel_connect(
                     store.voice_participants.set(res.participants);
 
                     let cb = Closure::<dyn FnMut(bool)>::new(move |speaking: bool| {
+                        if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
+                            || store.active_voice_channel.get_untracked() != Some(channel_id)
+                            || !store.voice_status.get_untracked().starts_with("Bağlandı")
+                        {
+                            return;
+                        }
                         if let Some(me) = store.current_user.get_untracked() {
                             store.voice_participants.update(|list| {
                                 if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {

@@ -642,6 +642,10 @@ pub async fn list_groups() -> Result<Vec<GroupDto>, String> {
     get_json("/groups").await
 }
 
+pub async fn list_group_details() -> Result<Vec<GroupDetailDto>, String> {
+    get_json("/groups/details").await
+}
+
 pub async fn create_group(req: CreateGroupRequest) -> Result<GroupDetailDto, String> {
     post_json("/groups", &req).await
 }

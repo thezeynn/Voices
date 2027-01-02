@@ -81,6 +81,39 @@ pub async fn get_user_summary(
     Ok(row.into_summary(include_email))
 }
 
+/// Batch-fetches public user summaries for a slice of user IDs in a single query.
+pub async fn get_user_summaries(
+    db: &PgPool,
+    user_ids: &[Uuid],
+) -> AppResult<std::collections::HashMap<Uuid, UserSummary>> {
+    if user_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows = sqlx::query_as::<_, UserSummaryRow>(
+        r#"
+        SELECT u.id, u.username, u.email, p.display_name, p.bio, p.avatar_url,
+               pr.status AS status,
+               pr.custom_status, pr.last_seen_at, us.show_online_status
+        FROM users u
+        JOIN user_profiles p ON p.user_id = u.id
+        JOIN user_presence pr ON pr.user_id = u.id
+        JOIN user_settings us ON us.user_id = u.id
+        WHERE u.id = ANY($1)
+        "#,
+    )
+    .bind(user_ids)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let id = r.id;
+            (id, r.into_summary(false))
+        })
+        .collect())
+}
+
 pub async fn update_profile(
     db: &PgPool,
     user_id: Uuid,

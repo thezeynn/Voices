@@ -1,11 +1,13 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
-use voices_shared::ConversationDto;
+use voices_shared::{ConversationDto, MessageDto};
 
 use crate::error::{AppError, AppResult};
 use crate::messages::repositories::{hydrate_messages, MessageRow};
-use crate::users::repositories::get_user_summary;
+use crate::users::repositories::{get_user_summaries, get_user_summary};
 
 #[derive(Debug, FromRow)]
 struct ConvListRow {
@@ -103,6 +105,12 @@ pub async fn create_dm_conversation(db: &PgPool, user_a: Uuid, user_b: Uuid) -> 
     Ok(conv_id)
 }
 
+#[derive(Debug, FromRow)]
+struct UnreadCountRow {
+    conversation_id: Uuid,
+    unread_count: i64,
+}
+
 pub async fn list_conversations(db: &PgPool, user_id: Uuid) -> AppResult<Vec<ConversationDto>> {
     let rows = sqlx::query_as::<_, ConvListRow>(
         r#"
@@ -117,9 +125,93 @@ pub async fn list_conversations(db: &PgPool, user_id: Uuid) -> AppResult<Vec<Con
     .fetch_all(db)
     .await?;
 
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let conv_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let mut seen_peers = HashSet::with_capacity(rows.len());
+    let peer_ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|r| {
+            if seen_peers.insert(r.peer_id) {
+                Some(r.peer_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let (peer_map, last_msg_rows, unread_rows) = tokio::try_join!(
+        get_user_summaries(db, &peer_ids),
+        async {
+            sqlx::query_as::<_, MessageRow>(
+                r#"
+                SELECT DISTINCT ON (conversation_id)
+                       id, conversation_id, channel_id, sender_id, reply_to_id, content, edited_at, deleted_at, created_at
+                FROM messages
+                WHERE conversation_id = ANY($1)
+                ORDER BY conversation_id, created_at DESC
+                "#,
+            )
+            .bind(&conv_ids)
+            .fetch_all(db)
+            .await
+            .map_err(AppError::from)
+        },
+        async {
+            sqlx::query_as::<_, UnreadCountRow>(
+                r#"
+                SELECT m.conversation_id, COUNT(*)::BIGINT AS unread_count
+                FROM messages m
+                JOIN conversation_members me
+                  ON me.conversation_id = m.conversation_id AND me.user_id = $2
+                WHERE m.conversation_id = ANY($1)
+                  AND m.sender_id <> $2
+                  AND m.deleted_at IS NULL
+                  AND (me.last_read_at IS NULL OR m.created_at > me.last_read_at)
+                GROUP BY m.conversation_id
+                "#,
+            )
+            .bind(&conv_ids)
+            .bind(user_id)
+            .fetch_all(db)
+            .await
+            .map_err(AppError::from)
+        },
+    )?;
+
+    let hydrated_last = hydrate_messages(db, last_msg_rows, user_id).await?;
+    let mut last_msg_map: HashMap<Uuid, MessageDto> = HashMap::with_capacity(hydrated_last.len());
+    for msg in hydrated_last {
+        if let Some(cid) = msg.conversation_id {
+            last_msg_map.insert(cid, msg);
+        }
+    }
+
+    let unread_map: HashMap<Uuid, i64> = unread_rows
+        .into_iter()
+        .map(|u| (u.conversation_id, u.unread_count))
+        .collect();
+
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        out.push(hydrate_conversation(db, row, user_id).await?);
+        let peer = match peer_map.get(&row.peer_id) {
+            Some(p) => p.clone(),
+            None => get_user_summary(db, row.peer_id, false).await?,
+        };
+        let last_message = last_msg_map.remove(&row.id);
+        let unread_count = unread_map.get(&row.id).copied().unwrap_or(0);
+
+        out.push(ConversationDto {
+            id: row.id,
+            kind: row.kind,
+            peer,
+            last_message,
+            unread_count,
+            is_muted: row.is_muted,
+            updated_at: row.updated_at,
+        });
     }
     Ok(out)
 }

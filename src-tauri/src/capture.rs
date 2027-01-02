@@ -250,6 +250,22 @@ pub fn start_native_capture(
             let mut rgb_buf = vec![0u8; 1280 * 720 * 3];
             let mut jpeg_buf = Vec::with_capacity(64 * 1024);
 
+            // Resolve the target monitor/window once instead of enumerating all handles every frame
+            let cached_monitor = if is_monitor {
+                xcap::Monitor::all()
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|m| m.id().ok() == Some(target_id)))
+            } else {
+                None
+            };
+            let cached_window = if !is_monitor {
+                xcap::Window::all()
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|w| w.id().ok() == Some(target_id)))
+            } else {
+                None
+            };
+
             while CAPTURE_RUNNING.load(Ordering::SeqCst)
                 && CAPTURE_GEN.load(Ordering::SeqCst) == my_gen
             {
@@ -257,35 +273,23 @@ pub fn start_native_capture(
                 let mut src_rect: Option<(i32, i32, u32, u32)> = None;
 
                 let img_opt = if is_monitor {
-                    xcap::Monitor::all()
-                        .ok()
-                        .and_then(|list| {
-                            list.into_iter()
-                                .find(|m| m.id().ok() == Some(target_id))
-                        })
-                        .and_then(|m| {
-                            let mx = m.x().unwrap_or(0);
-                            let my = m.y().unwrap_or(0);
-                            let mw = m.width().unwrap_or(1280).max(1);
-                            let mh = m.height().unwrap_or(720).max(1);
-                            src_rect = Some((mx, my, mw, mh));
-                            m.capture_image().ok()
-                        })
+                    cached_monitor.as_ref().and_then(|m| {
+                        let mx = m.x().unwrap_or(0);
+                        let my = m.y().unwrap_or(0);
+                        let mw = m.width().unwrap_or(1280).max(1);
+                        let mh = m.height().unwrap_or(720).max(1);
+                        src_rect = Some((mx, my, mw, mh));
+                        m.capture_image().ok()
+                    })
                 } else {
-                    xcap::Window::all()
-                        .ok()
-                        .and_then(|list| {
-                            list.into_iter()
-                                .find(|w| w.id().ok() == Some(target_id))
-                        })
-                        .and_then(|w| {
-                            let wx = w.x().unwrap_or(0);
-                            let wy = w.y().unwrap_or(0);
-                            let ww = w.width().unwrap_or(1280).max(1);
-                            let wh = w.height().unwrap_or(720).max(1);
-                            src_rect = Some((wx, wy, ww, wh));
-                            w.capture_image().ok()
-                        })
+                    cached_window.as_ref().and_then(|w| {
+                        let wx = w.x().unwrap_or(0);
+                        let wy = w.y().unwrap_or(0);
+                        let ww = w.width().unwrap_or(1280).max(1);
+                        let wh = w.height().unwrap_or(720).max(1);
+                        src_rect = Some((wx, wy, ww, wh));
+                        w.capture_image().ok()
+                    })
                 };
 
                 if let Some(rgba) = img_opt {

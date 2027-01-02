@@ -147,9 +147,8 @@ pub fn App() -> impl IntoView {
                     MainScreen::DirectMessage(cid) => Some(cid),
                     _ => None,
                 };
-                for (idx, c) in convs.iter().enumerate() {
-                    let cid = c.id;
-                    if idx < 3 || active_dm == Some(cid) {
+                if let Some(cid) = active_dm {
+                    if convs.iter().any(|c| c.id == cid) {
                         spawn_local(async move {
                             if let Ok(msgs) = api::list_dm_messages(cid).await {
                                 let active = store.main_screen.get_untracked() == MainScreen::DirectMessage(cid);
@@ -162,41 +161,49 @@ pub fn App() -> impl IntoView {
             }
         });
         spawn_local(async move {
-            if let Ok(groups) = api::list_groups().await {
+            if let Ok(details) = api::list_group_details().await {
                 let active_chan = match store.main_screen.get_untracked() {
                     MainScreen::TextChannel { channel_id, .. } => Some(channel_id),
                     _ => None,
                 };
-                for g in &groups {
-                    let gid = g.id;
-                    spawn_local(async move {
-                        if let Ok(detail) = api::get_group_detail(gid).await {
-                            let first_text_id = detail
-                                .channels
-                                .iter()
-                                .find(|c| c.channel_type == ChannelType::Text)
-                                .map(|c| c.id);
-                            for ch in &detail.channels {
-                                if ch.channel_type == ChannelType::Text {
-                                    let chid = ch.id;
-                                    if active_chan == Some(chid) || first_text_id == Some(chid) {
-                                        spawn_local(async move {
-                                            if let Ok(msgs) = api::list_channel_messages(chid).await {
-                                                let active = matches!(
-                                                    store.main_screen.get_untracked(),
-                                                    MainScreen::TextChannel { channel_id, .. } if channel_id == chid
-                                                );
-                                                apply_fetched_messages(store, chid, msgs, active);
-                                            }
-                                        });
-                                    }
+                let groups: Vec<voices_shared::GroupDto> =
+                    details.iter().map(|d| d.group.clone()).collect();
+
+                store.group_cache.update(|cache| {
+                    for d in &details {
+                        cache.insert(d.group.id, d.clone());
+                    }
+                });
+                store.voice_channel_participants.update(|map| {
+                    for d in &details {
+                        for ch in &d.channels {
+                            if ch.channel_type == ChannelType::Voice {
+                                if ch.voice_participants.is_empty() {
+                                    map.remove(&ch.id);
+                                } else {
+                                    map.insert(ch.id, ch.voice_participants.clone());
                                 }
                             }
-                            store.group_cache.update(|cache| {
-                                cache.insert(gid, detail);
-                            });
                         }
-                    });
+                    }
+                });
+
+                if let Some(chid) = active_chan {
+                    if details.iter().any(|d| {
+                        d.channels
+                            .iter()
+                            .any(|c| c.id == chid && c.channel_type == ChannelType::Text)
+                    }) {
+                        spawn_local(async move {
+                            if let Ok(msgs) = api::list_channel_messages(chid).await {
+                                let active = matches!(
+                                    store.main_screen.get_untracked(),
+                                    MainScreen::TextChannel { channel_id, .. } if channel_id == chid
+                                );
+                                apply_fetched_messages(store, chid, msgs, active);
+                            }
+                        });
+                    }
                 }
                 store.groups.set(groups);
             }

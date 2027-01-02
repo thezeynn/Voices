@@ -533,31 +533,75 @@ pub fn ChatView(
 
     view! {
         <div class="center-header">
-            <div
-                style=if conversation_id.is_some() {
-                    "min-width:0; display:flex; align-items:baseline; gap:10px; cursor:pointer;"
-                } else {
-                    "min-width:0; display:flex; align-items:baseline; gap:10px;"
-                }
-                title=if conversation_id.is_some() { "Profili görüntüle" } else { "" }
-                on:click=move |_| {
-                    let Some(cid) = conversation_id else { return };
-                    let peer = store.conversations.get_untracked().into_iter().find_map(|c| {
+            {if let Some(cid) = conversation_id {
+                let find_peer = move |tracked: bool| {
+                    let list = if tracked {
+                        store.conversations.get()
+                    } else {
+                        store.conversations.get_untracked()
+                    };
+                    list.into_iter().find_map(|c| {
                         if c.id == cid {
                             Some(c.peer)
                         } else {
                             None
                         }
-                    });
-                    if let Some(u) = peer {
-                        mention_profile_status.set(None);
-                        mention_profile_target.set(Some(u));
-                    }
-                }
-            >
-                <strong>{move || title.get()}</strong>
-                <span style="font-size:12.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{move || subtitle.get()}</span>
-            </div>
+                    })
+                };
+                let img_err = RwSignal::new(false);
+                view! {
+                    <div
+                        style="min-width:0; display:flex; align-items:center; gap:10px; cursor:pointer;"
+                        title="Profili görüntüle"
+                        on:click=move |_| {
+                            if let Some(u) = find_peer(false) {
+                                mention_profile_status.set(None);
+                                mention_profile_target.set(Some(u));
+                            }
+                        }
+                    >
+                        {move || match find_peer(true) {
+                            Some(peer) => {
+                                let initial = peer.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                let avatar = peer.avatar_url.map(|u| api::resolve_media_url(&u));
+                                let status_cls = format!("status-dot status-{}", peer.status.as_str());
+                                view! {
+                                    <>
+                                        <div class="avatar-wrap">
+                                            <div class="avatar sm">
+                                                {match avatar {
+                                                    Some(src) if !img_err.get() => view! {
+                                                        <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                    }.into_any(),
+                                                    _ => view! { <span>{initial}</span> }.into_any(),
+                                                }}
+                                            </div>
+                                            <span class=status_cls></span>
+                                        </div>
+                                        <div style="min-width:0; display:flex; flex-direction:column; gap:1px;">
+                                            <strong style="font-size:13.5px; line-height:1.2; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{peer.display_name}</strong>
+                                            <span style="font-size:11.5px; line-height:1.2; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{format!("@{}", peer.username)}</span>
+                                        </div>
+                                    </>
+                                }.into_any()
+                            }
+                            None => view! {
+                                <div style="min-width:0; display:flex; align-items:baseline; gap:10px;">
+                                    <strong>{move || title.get()}</strong>
+                                    <span style="font-size:12.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{move || subtitle.get()}</span>
+                                </div>
+                            }.into_any(),
+                        }}
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div style="min-width:0; display:flex; align-items:baseline; gap:10px;">
+                        <strong>{move || title.get()}</strong>
+                        <span style="font-size:12.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{move || subtitle.get()}</span>
+                    </div>
+                }.into_any()
+            }}
             <div style="display:flex; align-items:center; gap:6px;">
                 {conversation_id.map(|cid| view! {
                     <button

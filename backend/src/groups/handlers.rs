@@ -22,6 +22,14 @@ pub async fn list_groups(
     Ok(Json(groups))
 }
 
+pub async fn list_group_details(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<GroupDetailDto>>> {
+    let details = services::list_group_details(&state.db, auth.user_id).await?;
+    Ok(Json(details))
+}
+
 pub async fn create_group(
     State(state): State<AppState>,
     auth: AuthUser,
