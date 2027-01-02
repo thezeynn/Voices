@@ -989,113 +989,158 @@ fn MainShell(store: AppStore) -> impl IntoView {
                     </div>
                 })}
 
-                {move || store.active_voice_channel.get().map(|vc_id| view! {
+                {move || store.active_voice_channel.get().map(|vc_id| {
+                    let voice_channel_label = move || -> String {
+                        if let Some(group) = store.group_cache.get().values().find(|g| g.channels.iter().any(|c| c.id == vc_id)) {
+                            if let Some(ch) = group.channels.iter().find(|c| c.id == vc_id) {
+                                return format!("{} / {}", group.group.name, ch.name);
+                            }
+                        }
+                        if let Some(group) = store.active_group.get() {
+                            if let Some(ch) = group.channels.iter().find(|c| c.id == vc_id) {
+                                return format!("{} / {}", group.group.name, ch.name);
+                            }
+                        }
+                        "Sesli Sohbet".to_string()
+                    };
+
+                    view! {
                     <div class="voice-bar">
-                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                            <div style="min-width:0;">
-                                <div style="font-size:12px; font-weight:600; color:var(--success); display:flex; align-items:center; gap:6px;">
-                                    <span class="status-dot status-online"></span>
-                                    <span>"Ses Bağlı"</span>
-                                </div>
-                                <div style="font-size:11px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                                    {move || store.voice_status.get()}
-                                </div>
-                            </div>
-                            <div style="display:flex; gap:4px;">
-                                <button
-                                    class=move || if store.voice_muted.get() { "icon-btn danger" } else { "icon-btn" }
-                                    disabled=move || store.voice_deafened.get()
-                                    title=move || if store.voice_deafened.get() { "Sağırlaştırma açıkken mikrofon açılamaz" } else if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
-                                    on:click=move |_| {
-                                        if store.voice_deafened.get_untracked() {
-                                            return;
-                                        }
-                                        let next = !store.voice_muted.get();
-                                        store.voice_muted.set(next);
-                                        if let Some(me) = store.current_user.get_untracked() {
-                                            store.voice_participants.update(|l| {
-                                                if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_muted = next; }
-                                            });
-                                            store.voice_channel_participants.update(|map| {
-                                                if let Some(l) = map.get_mut(&vc_id) {
-                                                    if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_muted = next; }
-                                                }
-                                            });
-                                        }
-                                        spawn_local(async move {
-                                            let _ = voice_bridge::setMuted(next).await;
-                                        });
-                                        spawn_local(async move {
-                                            let _ = api::update_voice_state(vc_id, UpdateVoiceStateRequest { is_muted: Some(next), is_deafened: None, is_speaking: None }).await;
-                                        });
+                        <div class="voice-bar-header">
+                            <div class="voice-bar-info">
+                                <div
+                                    class="voice-bar-status"
+                                    style=move || if store.voice_status.get().starts_with("Bağlandı") {
+                                        "color:var(--success);"
+                                    } else {
+                                        "color:var(--warning);"
                                     }
                                 >
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3 8a5 5 0 0 0 10 0"/><path d="M8 13v2"/></svg>
-                                </button>
-                                <button
-                                    class=move || if store.voice_deafened.get() { "icon-btn danger" } else { "icon-btn" }
-                                    title=move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }
-                                    on:click=move |_| {
-                                        let next = !store.voice_deafened.get();
-                                        store.voice_deafened.set(next);
-                                        voice_bridge::setDeafened(next);
-                                        if next && !store.voice_muted.get_untracked() {
-                                            store.voice_muted.set(true);
-                                            spawn_local(async move {
-                                                let _ = voice_bridge::setMuted(true).await;
-                                            });
+                                    <span class=move || if store.voice_status.get().starts_with("Bağlandı") {
+                                        "status-dot status-online"
+                                    } else {
+                                        "status-dot status-idle"
+                                    }></span>
+                                    <span>{move || {
+                                        let s = store.voice_status.get();
+                                        if s.starts_with("Bağlandı") {
+                                            "Ses Bağlı".to_string()
+                                        } else {
+                                            s
                                         }
-                                        if let Some(me) = store.current_user.get_untracked() {
-                                            store.voice_participants.update(|l| {
+                                    }}</span>
+                                </div>
+                                <div class="voice-bar-channel">
+                                    {voice_channel_label}
+                                </div>
+                            </div>
+                            <button
+                                class="voice-disconnect-btn"
+                                title="Sesli Sohbetten Çık"
+                                on:click=move |_| leave_voice_channel(store, vc_id)
+                            >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
+                                    <line x1="22" y1="2" x2="2" y2="22"/>
+                                </svg>
+                            </button>
+                        </div>
+                        <div class="voice-bar-controls">
+                            <button
+                                class=move || if store.voice_muted.get() { "voice-ctrl-btn active-muted" } else { "voice-ctrl-btn" }
+                                disabled=move || store.voice_deafened.get()
+                                title=move || if store.voice_deafened.get() { "Sağırlaştırma açıkken mikrofon açılamaz" } else if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
+                                on:click=move |_| {
+                                    if store.voice_deafened.get_untracked() {
+                                        return;
+                                    }
+                                    let next = !store.voice_muted.get();
+                                    store.voice_muted.set(next);
+                                    if let Some(me) = store.current_user.get_untracked() {
+                                        store.voice_participants.update(|l| {
+                                            if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_muted = next; }
+                                        });
+                                        store.voice_channel_participants.update(|map| {
+                                            if let Some(l) = map.get_mut(&vc_id) {
+                                                if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) { p.is_muted = next; }
+                                            }
+                                        });
+                                    }
+                                    spawn_local(async move {
+                                        let _ = voice_bridge::setMuted(next).await;
+                                    });
+                                    spawn_local(async move {
+                                        let _ = api::update_voice_state(vc_id, UpdateVoiceStateRequest { is_muted: Some(next), is_deafened: None, is_speaking: None }).await;
+                                    });
+                                }
+                            >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                    <path d="M3 8a5 5 0 0 0 10 0"/>
+                                    <path d="M8 13v2"/>
+                                    {move || store.voice_muted.get().then(|| view! { <path d="M2.5 2.5l11 11" stroke-width="1.7"/> })}
+                                </svg>
+                            </button>
+                            <button
+                                class=move || if store.voice_deafened.get() { "voice-ctrl-btn active-muted" } else { "voice-ctrl-btn" }
+                                title=move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }
+                                on:click=move |_| {
+                                    let next = !store.voice_deafened.get();
+                                    store.voice_deafened.set(next);
+                                    voice_bridge::setDeafened(next);
+                                    if next && !store.voice_muted.get_untracked() {
+                                        store.voice_muted.set(true);
+                                        spawn_local(async move {
+                                            let _ = voice_bridge::setMuted(true).await;
+                                        });
+                                    }
+                                    if let Some(me) = store.current_user.get_untracked() {
+                                        store.voice_participants.update(|l| {
+                                            if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) {
+                                                p.is_deafened = next;
+                                                if next { p.is_muted = true; }
+                                            }
+                                        });
+                                        store.voice_channel_participants.update(|map| {
+                                            if let Some(l) = map.get_mut(&vc_id) {
                                                 if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) {
                                                     p.is_deafened = next;
                                                     if next { p.is_muted = true; }
                                                 }
-                                            });
-                                            store.voice_channel_participants.update(|map| {
-                                                if let Some(l) = map.get_mut(&vc_id) {
-                                                    if let Some(p) = l.iter_mut().find(|x| x.user.id == me.id) {
-                                                        p.is_deafened = next;
-                                                        if next { p.is_muted = true; }
-                                                    }
-                                                }
-                                            });
-                                        }
-                                        spawn_local(async move {
-                                            let _ = api::update_voice_state(vc_id, UpdateVoiceStateRequest { is_muted: if next { Some(true) } else { None }, is_deafened: Some(next), is_speaking: None }).await;
+                                            }
                                         });
                                     }
-                                >
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9V8a5 5 0 0 1 10 0v1"/><rect x="2" y="9" width="2.5" height="4" rx="1"/><rect x="11.5" y="9" width="2.5" height="4" rx="1"/></svg>
-                                </button>
-                                <button
-                                    class=move || if store.screen_sharing_active.get() { "icon-btn" } else { "icon-btn danger" }
-                                    style=move || if store.screen_sharing_active.get() {
-                                        "color:var(--success); border-color:rgba(34,255,102,0.4); background:rgba(34,255,102,0.14);"
+                                    spawn_local(async move {
+                                        let _ = api::update_voice_state(vc_id, UpdateVoiceStateRequest { is_muted: if next { Some(true) } else { None }, is_deafened: Some(next), is_speaking: None }).await;
+                                    });
+                                }
+                            >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                    {move || store.voice_deafened.get().then(|| view! { <path d="M2.5 2.5l11 11" stroke-width="1.7"/> })}
+                                </svg>
+                            </button>
+                            <button
+                                class=move || if store.screen_sharing_active.get() { "voice-ctrl-btn active-green" } else { "voice-ctrl-btn" }
+                                title=move || if store.screen_sharing_active.get() { "Ekran Paylaşımını Durdur" } else { "Ekran Paylaş (720p 30FPS)" }
+                                on:click=move |_| {
+                                    if store.screen_sharing_active.get_untracked() {
+                                        stop_screen_share(store, Some(vc_id), None);
                                     } else {
-                                        ""
+                                        store.screen_share_modal.set(Some((Some(vc_id), None)));
                                     }
-                                    title=move || if store.screen_sharing_active.get() { "Ekran Paylaşımını Durdur" } else { "Ekran Paylaş (720p 30FPS)" }
-                                    on:click=move |_| {
-                                        if store.screen_sharing_active.get_untracked() {
-                                            stop_screen_share(store, Some(vc_id), None);
-                                        } else {
-                                            store.screen_share_modal.set(Some((Some(vc_id), None)));
-                                        }
-                                    }
-                                >
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/><path d="M5.5 14h5M8 11.5V14"/></svg>
-                                </button>
-                                <button
-                                    class="icon-btn danger"
-                                    title="Sesli Sohbetten Çık"
-                                    on:click=move |_| leave_voice_channel(store, vc_id)
-                                >
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3l10 10M13 3L3 13"/></svg>
-                                </button>
-                            </div>
+                                }
+                            >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                                    <rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/>
+                                    <path d="M5.5 14h5M8 11.5V14"/>
+                                </svg>
+                            </button>
                         </div>
                     </div>
+                }
                 })}
 
                 {

@@ -1348,15 +1348,240 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
             {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
 
             {move || {
+                if store.voice_participants.get().is_empty() {
+                    view! {
+                        <div class="card" style="text-align:center; padding:32px 20px;">
+                            <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p>
+                        </div>
+                    }.into_any()
+                } else {
+                    let is_compact = move || {
+                        if store.screen_sharing_active.get() || store.watching_screen_user.get().is_some() {
+                            "voice-participants-grid is-compact"
+                        } else {
+                            "voice-participants-grid"
+                        }
+                    };
+                    view! {
+                        <div class=is_compact>
+                            <For
+                                each=move || store.voice_participants.get()
+                                key=|p| p.user.id
+                                children=move |p| {
+                                    let pid = p.user.id;
+                                    let me_id = store.current_user.get_untracked().map(|u| u.id);
+                                    let is_self = Some(pid) == me_id;
+                                    let is_other = !is_self;
+                                    let uid_str = pid.to_string();
+                                    let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
+                                    let vol_pct = RwSignal::new(initial_vol);
+                                    let img_err = RwSignal::new(false);
+                                    let live_state = Memo::new(move |_| {
+                                        store
+                                            .voice_participants
+                                            .get()
+                                            .into_iter()
+                                            .find(|x| x.user.id == pid)
+                                            .map(|x| (x.is_speaking, x.is_muted, x.is_deafened))
+                                            .unwrap_or((false, false, false))
+                                    });
+                                    let sharer_info = Memo::new(move |_| {
+                                        let sharers = store.active_screen_sharers.get();
+                                        if let Some(s) = sharers.into_iter().find(|s| s.user.id == pid) {
+                                            Some(s.mode)
+                                        } else if is_self && store.screen_sharing_active.get() {
+                                            Some(store.screen_share_mode.get())
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                    let avatar = p.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                    let display_name = p.user.display_name.clone();
+                                    let username = p.user.username.clone();
+                                    view! {
+                                        <div class=move || {
+                                            let speaking = live_state.get().0;
+                                            let sharing = sharer_info.get().is_some();
+                                            match (speaking, sharing) {
+                                                (true, true) => "voice-user-card is-speaking is-sharing",
+                                                (true, false) => "voice-user-card is-speaking",
+                                                (false, true) => "voice-user-card is-sharing",
+                                                (false, false) => "voice-user-card",
+                                            }
+                                        }>
+                                            {move || sharer_info.get().is_some().then(|| view! {
+                                                <span class="voice-live-pill" title="Ekran Paylaşıyor">"CANLI"</span>
+                                            })}
+
+                                            <div class="voice-card-avatar-wrap">
+                                                <div class="voice-card-avatar">
+                                                    {move || match avatar.clone() {
+                                                        Some(src) if !img_err.get() => view! {
+                                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                        }.into_any(),
+                                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
+                                                    }}
+                                                </div>
+                                                <div class="voice-card-badges">
+                                                    {move || {
+                                                        let (_, muted, deafened) = live_state.get();
+                                                        view! {
+                                                            <>
+                                                                <span
+                                                                    class=if muted { "voice-card-badge-icon muted" } else { "voice-card-badge-icon open" }
+                                                                    title=if muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }
+                                                                >
+                                                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+                                                                        <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                                                        <path d="M3 8a5 5 0 0 0 10 0"/>
+                                                                        <path d="M8 13v2"/>
+                                                                        {muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.9"/> })}
+                                                                    </svg>
+                                                                </span>
+                                                                {deafened.then(|| view! {
+                                                                    <span class="voice-card-badge-icon deafened" title="Sağırlaştırılmış">
+                                                                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+                                                                            <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                                                            <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                                                            <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                                                            <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.9"/>
+                                                                        </svg>
+                                                                    </span>
+                                                                })}
+                                                            </>
+                                                        }
+                                                    }}
+                                                </div>
+                                            </div>
+
+                                            <div class="voice-card-identity">
+                                                <div class="voice-card-name" title=display_name.clone()>{display_name.clone()}</div>
+                                                <div class="voice-card-username" title=format!("@{}", username)>{format!("@{}", username)}</div>
+                                            </div>
+
+                                            <div class="voice-card-status-row">
+                                                {move || {
+                                                    let (speaking, muted, _) = live_state.get();
+                                                    let voice_status = store.voice_status.get();
+                                                    if is_self && !voice_status.starts_with("Bağlandı") {
+                                                        view! { <span style="color:var(--warning); font-weight:600;">{voice_status}</span> }.into_any()
+                                                    } else if speaking {
+                                                        view! { <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span> }.into_any()
+                                                    } else if muted {
+                                                        view! { <span style="color:var(--text-muted);">"Susturuldu"</span> }.into_any()
+                                                    } else {
+                                                        view! { <span style="color:var(--success);">"Ses Bağlı"</span> }.into_any()
+                                                    }
+                                                }}
+                                            </div>
+
+                                            {move || sharer_info.get().map(|mode| {
+                                                let mode_label = if mode == "game" { "Oyun / Pencere" } else { "Tam Masaüstü" };
+                                                let watching = store.watching_screen_user.get() == Some(pid);
+                                                if is_self {
+                                                    view! {
+                                                        <div style="width:100%; text-align:center; font-size:11px; color:var(--accent); background:var(--accent-soft); padding:5px 8px; border-radius:8px; font-weight:600;">
+                                                            {format!("Paylaşıyorsun · {mode_label}")}
+                                                        </div>
+                                                    }.into_any()
+                                                } else if watching {
+                                                    view! {
+                                                        <button
+                                                            class="btn btn-surface btn-sm"
+                                                            style="width:100%;"
+                                                            on:click=move |_| stop_watching_screen_share(store, Some(channel_id), None)
+                                                        >
+                                                            "İzlemeyi Bırak"
+                                                        </button>
+                                                    }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <button
+                                                            class="btn btn-primary btn-sm"
+                                                            style="width:100%;"
+                                                            on:click=move |_| watch_screen_share(store, Some(channel_id), None, pid)
+                                                        >
+                                                            "Yayını İzle"
+                                                        </button>
+                                                    }.into_any()
+                                                }
+                                            })}
+
+                                            {is_other.then(|| {
+                                                let uid_for_slider = uid_str.clone();
+                                                view! {
+                                                    <div class="voice-card-volume" title="Kullanıcı Ses Seviyesi">
+                                                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
+                                                            <path d="M2 6h3l4-3v10L5 10H2z"/>
+                                                            <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
+                                                        </svg>
+                                                        <input
+                                                            type="range"
+                                                            min="0"
+                                                            max="200"
+                                                            step="5"
+                                                            style="flex:1; min-width:0; accent-color:var(--accent); cursor:pointer;"
+                                                            prop:value=move || vol_pct.get().to_string()
+                                                            on:input=move |ev| {
+                                                                let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
+                                                                vol_pct.set(val);
+                                                                voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
+                                                            }
+                                                        />
+                                                        <span style="min-width:32px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
+                                                            {move || format!("{}%", vol_pct.get())}
+                                                        </span>
+                                                    </div>
+                                                }
+                                            })}
+                                        </div>
+                                    }
+                                }
+                            />
+                        </div>
+                    }.into_any()
+                }
+            }}
+
+            {move || {
                 let sharers = store.active_screen_sharers.get();
                 let is_sharing = store.screen_sharing_active.get();
                 let watching = store.watching_screen_user.get();
                 let _tick = store.screen_remote_ready.get();
                 let me_id = store.current_user.get_untracked().map(|u| u.id);
 
-                if !is_sharing && sharers.is_empty() && watching.is_none() {
+                if !is_sharing && watching.is_none() {
                     return view! { <></> }.into_any();
                 }
+
+                let active_sharer_id = watching.or(if is_sharing { me_id } else { None });
+                let active_sharer = active_sharer_id.and_then(|sid| sharers.iter().find(|s| s.user.id == sid).cloned());
+                let stream_title = if watching.is_some() {
+                    active_sharer
+                        .as_ref()
+                        .map(|s| format!("{} · Ekran Paylaşımı", s.user.display_name))
+                        .unwrap_or_else(|| "Ekran Paylaşımı".to_string())
+                } else {
+                    "Ekran Paylaşımın".to_string()
+                };
+                let stream_badge = if is_sharing && watching.is_none() {
+                    if store.screen_share_audio.get() {
+                        if store.screen_share_mode.get() == "game" {
+                            "720p · 30 FPS · Uygulama Sesi"
+                        } else {
+                            "720p · 30 FPS · Yankısız Ses"
+                        }
+                    } else {
+                        "720p · 30 FPS"
+                    }
+                } else {
+                    match active_sharer.as_ref().map(|s| s.mode.as_str()) {
+                        Some("game") => "Oyun / Pencere",
+                        Some(_) => "Tam Masaüstü",
+                        None => "720p · 30 FPS",
+                    }
+                };
 
                 // Trigger video attach on next microtask after DOM renders
                 if let Some(w_uid) = watching {
@@ -1373,20 +1598,13 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                 }
 
                 view! {
-                    <div class="card">
+                    <div class="card screen-share-card">
                         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
-                            <div style="display:flex; align-items:center; gap:8px;">
-                                <strong>"Ekran Paylaşımı"</strong>
-                                <span style="font-size:11px; color:var(--text-secondary); background:var(--bg-elevated, rgba(255,255,255,0.06)); padding:2px 7px; border-radius:4px;">
-                                    {if is_sharing && store.screen_share_audio.get() {
-                                        if store.screen_share_mode.get() == "game" {
-                                            "720p · 30 FPS · Uygulama Sesi"
-                                        } else {
-                                            "720p · 30 FPS · Yankısız Ses"
-                                        }
-                                    } else {
-                                        "720p · 30 FPS"
-                                    }}
+                            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                                <span class="status-dot status-online"></span>
+                                <strong style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{stream_title}</strong>
+                                <span style="font-size:11px; color:var(--text-secondary); background:var(--bg-elevated, rgba(255,255,255,0.06)); padding:2px 7px; border-radius:4px; flex-shrink:0;">
+                                    {stream_badge}
                                 </span>
                             </div>
                             {(watching.is_some() || is_sharing).then(|| {
@@ -1465,41 +1683,10 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                             })}
                         </div>
 
-                        {(!sharers.is_empty()).then(|| view! {
-                            <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px;">
-                                {sharers.into_iter().map(|s| {
-                                    let sid = s.user.id;
-                                    let is_self = Some(sid) == me_id;
-                                    let is_watching_this = watching == Some(sid);
-                                    let mode_label = if s.mode == "game" { "Oyun / Pencere" } else { "Tam Masaüstü" };
-                                    view! {
-                                        <div class="list-row" style="padding:7px 10px;">
-                                            <div style="display:flex; align-items:center; gap:8px;">
-                                                <span class="status-dot status-online"></span>
-                                                <strong>{s.user.display_name}</strong>
-                                                <span style="font-size:11.5px; color:var(--text-secondary);">{mode_label}</span>
-                                            </div>
-                                            {if is_self {
-                                                view! { <span style="font-size:11.5px; color:var(--success);">"Paylaşıyorsun"</span> }.into_any()
-                                            } else if is_watching_this {
-                                                view! {
-                                                    <button class="btn btn-surface btn-sm" on:click=move |_| stop_watching_screen_share(store, Some(channel_id), None)>"İzlemeyi Bırak"</button>
-                                                }.into_any()
-                                            } else {
-                                                view! {
-                                                    <button class="btn btn-primary btn-sm" on:click=move |_| watch_screen_share(store, Some(channel_id), None, sid)>"Yayını İzle"</button>
-                                                }.into_any()
-                                            }}
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        })}
-
                         {(watching.is_some() || is_sharing).then(|| view! {
                             <div
                                 id="voices-screen-player"
-                                style="width:100%; aspect-ratio:16/9; max-height:440px; background:#0b0d12; border-radius:8px; overflow:hidden; border:1px solid var(--border);"
+                                class="screen-player-box"
                             ></div>
                         })}
                         {(watching.is_some() || is_sharing).then(|| {
@@ -1539,143 +1726,6 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                     </div>
                 }.into_any()
             }}
-
-            <div class="card">
-                <h3 style="margin-bottom:10px;">"Bağlı Katılımcılar"</h3>
-                {move || {
-                    if store.voice_participants.get().is_empty() {
-                        view! { <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p> }.into_any()
-                    } else {
-                        view! {
-                            <For
-                                each=move || store.voice_participants.get()
-                                key=|p| p.user.id
-                                children=move |p| {
-                                    let pid = p.user.id;
-                                    let me_id = store.current_user.get_untracked().map(|u| u.id);
-                                    let is_other = Some(pid) != me_id;
-                                    let uid_str = pid.to_string();
-                                    let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
-                                    let vol_pct = RwSignal::new(initial_vol);
-                                    let img_err = RwSignal::new(false);
-                                    let live_state = Memo::new(move |_| {
-                                        store
-                                            .voice_participants
-                                            .get()
-                                            .into_iter()
-                                            .find(|x| x.user.id == pid)
-                                            .map(|x| (x.is_speaking, x.is_muted, x.is_deafened))
-                                            .unwrap_or((false, false, false))
-                                    });
-                                    let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                                    let avatar = p.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
-                                    let display_name = p.user.display_name.clone();
-                                    let username = p.user.username.clone();
-                                    view! {
-                                        <div class="list-row" style=move || {
-                                            if live_state.get().0 {
-                                                "border-color: var(--success);"
-                                            } else {
-                                                ""
-                                            }
-                                        }>
-                                            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-                                                <div class="avatar sm" style=move || {
-                                                    if live_state.get().0 {
-                                                        "box-shadow: 0 0 0 2px var(--success);"
-                                                    } else {
-                                                        ""
-                                                    }
-                                                }>
-                                                    {move || match avatar.clone() {
-                                                        Some(src) if !img_err.get() => view! {
-                                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
-                                                        }.into_any(),
-                                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
-                                                    }}
-                                                </div>
-                                                <div style="min-width:0;">
-                                                    <strong>{display_name.clone()}</strong>
-                                                    <span style="color:var(--text-secondary); margin-left:8px;">{format!("@{}", username)}</span>
-                                                </div>
-                                            </div>
-                                            <div style="display:flex; align-items:center; gap:10px; font-size:12px;">
-                                                {is_other.then(|| {
-                                                    let uid_for_slider = uid_str.clone();
-                                                    view! {
-                                                        <div
-                                                            style="display:flex; align-items:center; gap:6px; background:var(--bg-elevated, rgba(255,255,255,0.04)); padding:3px 8px; border-radius:6px;"
-                                                            title="Kullanıcı Ses Seviyesi"
-                                                        >
-                                                            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
-                                                                <path d="M2 6h3l4-3v10L5 10H2z"/>
-                                                                <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
-                                                            </svg>
-                                                            <input
-                                                                type="range"
-                                                                min="0"
-                                                                max="200"
-                                                                step="5"
-                                                                style="width:72px; accent-color:var(--accent); cursor:pointer;"
-                                                                prop:value=move || vol_pct.get().to_string()
-                                                                on:input=move |ev| {
-                                                                    let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
-                                                                    vol_pct.set(val);
-                                                                    voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
-                                                                }
-                                                            />
-                                                            <span style="min-width:34px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
-                                                                {move || format!("{}%", vol_pct.get())}
-                                                            </span>
-                                                        </div>
-                                                    }
-                                                })}
-                                                {move || live_state.get().0.then(|| view! {
-                                                    <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span>
-                                                })}
-                                                {move || {
-                                                    let (_, muted, deafened) = live_state.get();
-                                                    let mic_style = if muted {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
-                                                    } else {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
-                                                    };
-                                                    let deaf_style = if deafened {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--danger);"
-                                                    } else {
-                                                        "display:inline-flex; align-items:center; gap:4px; color:var(--success);"
-                                                    };
-                                                    view! {
-                                                        <>
-                                                            <span style=mic_style title=if muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
-                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
-                                                                    <path d="M3 8a5 5 0 0 0 10 0"/>
-                                                                    <path d="M8 13v2"/>
-                                                                    {muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                                                </svg>
-                                                                {if muted { "Kapalı" } else { "Açık" }}
-                                                            </span>
-                                                            <span style=deaf_style title=if deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
-                                                                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
-                                                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
-                                                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
-                                                                    {deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                                                </svg>
-                                                            </span>
-                                                        </>
-                                                    }
-                                                }}
-                                            </div>
-                                        </div>
-                                    }
-                                }
-                            />
-                        }.into_any()
-                    }
-                }}
-            </div>
         </div>
     }
 }
@@ -1789,6 +1839,203 @@ pub fn VoiceSettingsView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> i
         </div>
         <div class="center-body">
             {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
+
+            {move || {
+                if store.voice_participants.get().is_empty() {
+                    view! {
+                        <div class="card" style="text-align:center; padding:32px 20px;">
+                            <p style="color:var(--text-secondary);">"Bu ses kanalında henüz kimse yok."</p>
+                        </div>
+                    }.into_any()
+                } else {
+                    let is_compact = move || {
+                        if store.screen_sharing_active.get() || store.watching_screen_user.get().is_some() {
+                            "voice-participants-grid is-compact"
+                        } else {
+                            "voice-participants-grid"
+                        }
+                    };
+                    view! {
+                        <div class=is_compact>
+                            <For
+                                each=move || store.voice_participants.get()
+                                key=|p| p.user.id
+                                children=move |p| {
+                                    let pid = p.user.id;
+                                    let me_id = store.current_user.get_untracked().map(|u| u.id);
+                                    let is_self = Some(pid) == me_id;
+                                    let is_other = !is_self;
+                                    let uid_str = pid.to_string();
+                                    let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
+                                    let vol_pct = RwSignal::new(initial_vol);
+                                    let img_err = RwSignal::new(false);
+                                    let live_state = Memo::new(move |_| {
+                                        store
+                                            .voice_participants
+                                            .get()
+                                            .into_iter()
+                                            .find(|x| x.user.id == pid)
+                                            .map(|x| (x.is_speaking, x.is_muted, x.is_deafened))
+                                            .unwrap_or((false, false, false))
+                                    });
+                                    let sharer_info = Memo::new(move |_| {
+                                        let sharers = store.active_screen_sharers.get();
+                                        if let Some(s) = sharers.into_iter().find(|s| s.user.id == pid) {
+                                            Some(s.mode)
+                                        } else if is_self && store.screen_sharing_active.get() {
+                                            Some(store.screen_share_mode.get())
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    let initial = p.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                    let avatar = p.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                    let display_name = p.user.display_name.clone();
+                                    let username = p.user.username.clone();
+                                    view! {
+                                        <div class=move || {
+                                            let speaking = live_state.get().0;
+                                            let sharing = sharer_info.get().is_some();
+                                            match (speaking, sharing) {
+                                                (true, true) => "voice-user-card is-speaking is-sharing",
+                                                (true, false) => "voice-user-card is-speaking",
+                                                (false, true) => "voice-user-card is-sharing",
+                                                (false, false) => "voice-user-card",
+                                            }
+                                        }>
+                                            {move || sharer_info.get().is_some().then(|| view! {
+                                                <span class="voice-live-pill" title="Ekran Paylaşıyor">"CANLI"</span>
+                                            })}
+
+                                            <div class="voice-card-avatar-wrap">
+                                                <div class="voice-card-avatar">
+                                                    {move || match avatar.clone() {
+                                                        Some(src) if !img_err.get() => view! {
+                                                            <img src=src alt="Avatar" on:error=move |_| img_err.set(true) />
+                                                        }.into_any(),
+                                                        _ => view! { <span>{initial.clone()}</span> }.into_any(),
+                                                    }}
+                                                </div>
+                                                <div class="voice-card-badges">
+                                                    {move || {
+                                                        let (_, muted, deafened) = live_state.get();
+                                                        view! {
+                                                            <>
+                                                                <span
+                                                                    class=if muted { "voice-card-badge-icon muted" } else { "voice-card-badge-icon open" }
+                                                                    title=if muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }
+                                                                >
+                                                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+                                                                        <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                                                        <path d="M3 8a5 5 0 0 0 10 0"/>
+                                                                        <path d="M8 13v2"/>
+                                                                        {muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.9"/> })}
+                                                                    </svg>
+                                                                </span>
+                                                                {deafened.then(|| view! {
+                                                                    <span class="voice-card-badge-icon deafened" title="Sağırlaştırılmış">
+                                                                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+                                                                            <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                                                            <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                                                            <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                                                            <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.9"/>
+                                                                        </svg>
+                                                                    </span>
+                                                                })}
+                                                            </>
+                                                        }
+                                                    }}
+                                                </div>
+                                            </div>
+
+                                            <div class="voice-card-identity">
+                                                <div class="voice-card-name" title=display_name.clone()>{display_name.clone()}</div>
+                                                <div class="voice-card-username" title=format!("@{}", username)>{format!("@{}", username)}</div>
+                                            </div>
+
+                                            <div class="voice-card-status-row">
+                                                {move || {
+                                                    let (speaking, muted, _) = live_state.get();
+                                                    let voice_status = store.voice_status.get();
+                                                    if is_self && !voice_status.starts_with("Bağlandı") {
+                                                        view! { <span style="color:var(--warning); font-weight:600;">{voice_status}</span> }.into_any()
+                                                    } else if speaking {
+                                                        view! { <span style="color:var(--success); font-weight:600;">"Konuşuyor"</span> }.into_any()
+                                                    } else if muted {
+                                                        view! { <span style="color:var(--text-muted);">"Susturuldu"</span> }.into_any()
+                                                    } else {
+                                                        view! { <span style="color:var(--success);">"Ses Bağlı"</span> }.into_any()
+                                                    }
+                                                }}
+                                            </div>
+
+                                            {move || sharer_info.get().map(|mode| {
+                                                let mode_label = if mode == "game" { "Oyun / Pencere" } else { "Tam Masaüstü" };
+                                                let watching = store.watching_screen_user.get() == Some(pid);
+                                                if is_self {
+                                                    view! {
+                                                        <div style="width:100%; text-align:center; font-size:11px; color:var(--accent); background:var(--accent-soft); padding:5px 8px; border-radius:8px; font-weight:600;">
+                                                            {format!("Paylaşıyorsun · {mode_label}")}
+                                                        </div>
+                                                    }.into_any()
+                                                } else if watching {
+                                                    view! {
+                                                        <button
+                                                            class="btn btn-surface btn-sm"
+                                                            style="width:100%;"
+                                                            on:click=move |_| stop_watching_screen_share(store, Some(channel_id), None)
+                                                        >
+                                                            "İzlemeyi Bırak"
+                                                        </button>
+                                                    }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <button
+                                                            class="btn btn-primary btn-sm"
+                                                            style="width:100%;"
+                                                            on:click=move |_| watch_screen_share(store, Some(channel_id), None, pid)
+                                                        >
+                                                            "Yayını İzle"
+                                                        </button>
+                                                    }.into_any()
+                                                }
+                                            })}
+
+                                            {is_other.then(|| {
+                                                let uid_for_slider = uid_str.clone();
+                                                view! {
+                                                    <div class="voice-card-volume" title="Kullanıcı Ses Seviyesi">
+                                                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--text-secondary); flex-shrink:0;">
+                                                            <path d="M2 6h3l4-3v10L5 10H2z"/>
+                                                            <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/>
+                                                        </svg>
+                                                        <input
+                                                            type="range"
+                                                            min="0"
+                                                            max="200"
+                                                            step="5"
+                                                            style="flex:1; min-width:0; accent-color:var(--accent); cursor:pointer;"
+                                                            prop:value=move || vol_pct.get().to_string()
+                                                            on:input=move |ev| {
+                                                                let val = event_target_value(&ev).parse::<i32>().unwrap_or(100).clamp(0, 200);
+                                                                vol_pct.set(val);
+                                                                voice_bridge::setUserVolume(&uid_for_slider, val as f64 / 100.0);
+                                                            }
+                                                        />
+                                                        <span style="min-width:32px; text-align:right; color:var(--text-secondary); font-variant-numeric:tabular-nums;">
+                                                            {move || format!("{}%", vol_pct.get())}
+                                                        </span>
+                                                    </div>
+                                                }
+                                            })}
+                                        </div>
+                                    }
+                                }
+                            />
+                        </div>
+                    }.into_any()
+                }
+            }}
 
             <div class="card">
                 <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">

@@ -341,13 +341,31 @@ window.VoicesVoice = (function () {
 
     function applyLiveMicControls(prefs) {
         if (micProcessor) {
-            micProcessor.micGain.gain.setTargetAtTime(prefs.micVolume / 100, micProcessor.ctx.currentTime, 0.015);
+            if (micProcessor.ctx) {
+                micProcessor.micGain.gain.setTargetAtTime(prefs.micVolume / 100, micProcessor.ctx.currentTime, 0.015);
+            }
             micProcessor.gateThresholdPct = prefs.noiseGateThreshold;
+            if (micProcessor.workletNode) {
+                try {
+                    micProcessor.workletNode.port.postMessage({
+                        thresholdPct: prefs.noiseGateThreshold,
+                        muted: isMuted,
+                    });
+                } catch (_) {}
+            }
         }
         if (micTestState && micTestState.micGain) {
             micTestState.micGain.gain.setTargetAtTime(prefs.micVolume / 100, micTestState.ctx.currentTime, 0.015);
             if (micTestState.proc) {
                 micTestState.proc.gateThresholdPct = prefs.noiseGateThreshold;
+                if (micTestState.proc.workletNode) {
+                    try {
+                        micTestState.proc.workletNode.port.postMessage({
+                            thresholdPct: prefs.noiseGateThreshold,
+                            muted: false,
+                        });
+                    } catch (_) {}
+                }
             }
         }
     }
@@ -384,6 +402,9 @@ window.VoicesVoice = (function () {
         if (!micProcessor) return;
         try {
             if (micProcessor.timerId) clearInterval(micProcessor.timerId);
+            if (micProcessor.workletNode) {
+                try { micProcessor.workletNode.disconnect(); } catch (_) {}
+            }
             if (micProcessor.rawStream) {
                 micProcessor.rawStream.getTracks().forEach((t) => t.stop());
             }
@@ -421,6 +442,7 @@ window.VoicesVoice = (function () {
                 track: rawStream.getAudioTracks()[0],
                 ctx: null,
                 micGain: { gain: { setTargetAtTime: () => {} } },
+                workletNode: null,
                 analyser: null,
                 dataArray: null,
                 timerId: null,
@@ -430,51 +452,48 @@ window.VoicesVoice = (function () {
             };
         }
 
-        const ctx = new AC({ latencyHint: "interactive" });
+        const ctx = new AC({ latencyHint: "interactive", sampleRate: 48000 });
         if (ctx.state === "suspended") {
             await ctx.resume().catch(() => {});
         }
         const src = ctx.createMediaStreamSource(rawStream);
 
-        // 1. High-pass filter (~135 Hz) removes breathing pops, desk rumble, and fan hum
+        // 1. Gentle high-pass filter (~85 Hz) removes desk rumble and breath pops while keeping voice body
         const highpass = ctx.createBiquadFilter();
         highpass.type = "highpass";
-        highpass.frequency.value = 135;
+        highpass.frequency.value = 85;
         highpass.Q.value = 0.707;
 
-        // 2. Vocal presence boost (~2.4 kHz) for speech clarity
+        // 2. Subtle vocal presence boost (~2.6 kHz) for crisp speech clarity
         const presence = ctx.createBiquadFilter();
         presence.type = "peaking";
-        presence.frequency.value = 2400;
+        presence.frequency.value = 2600;
         presence.Q.value = 1.0;
-        presence.gain.value = 2.5;
+        presence.gain.value = 1.8;
 
-        // 3. Low-pass (~4.8 kHz) cuts sharp keyboard clacks, mouse clicks, and breath hiss
+        // 3. Wideband low-pass (~16 kHz) preserves full-band Opus clarity while trimming ultrasonic hiss
         const lowpass = ctx.createBiquadFilter();
         lowpass.type = "lowpass";
-        lowpass.frequency.value = 4800;
+        lowpass.frequency.value = 16000;
         lowpass.Q.value = 0.707;
 
         const micGain = ctx.createGain();
         micGain.gain.value = prefs.micVolume / 100;
 
-        // Speech-band analyser (512 FFT -> ~93 Hz per bin at 48 kHz)
+        // Analyser for mic test meter UI (512 FFT)
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 512;
         analyser.smoothingTimeConstant = 0.35;
         const freqData = new Uint8Array(analyser.frequencyBinCount);
         const timeData = new Uint8Array(analyser.frequencyBinCount);
 
-        const gateGain = ctx.createGain();
-        gateGain.gain.value = prefs.noiseGateThreshold <= 0 ? 1.0 : 0.0;
-
-        // Broadcast-style soft dynamics compressor after the gate
+        // Transparent soft-leveler compressor (avoids noise-floor pumping)
         const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -18;
-        compressor.knee.value = 10;
-        compressor.ratio.value = 2.5;
-        compressor.attack.value = 0.005;
-        compressor.release.value = 0.14;
+        compressor.threshold.value = -14;
+        compressor.knee.value = 12;
+        compressor.ratio.value = 2.0;
+        compressor.attack.value = 0.008;
+        compressor.release.value = 0.16;
 
         const dest = ctx.createMediaStreamDestination();
         src.connect(highpass);
@@ -482,9 +501,6 @@ window.VoicesVoice = (function () {
         presence.connect(lowpass);
         lowpass.connect(micGain);
         micGain.connect(analyser);
-        micGain.connect(gateGain);
-        gateGain.connect(compressor);
-        compressor.connect(dest);
 
         const proc = {
             rawStream,
@@ -492,113 +508,234 @@ window.VoicesVoice = (function () {
             track: dest.stream.getAudioTracks()[0],
             ctx,
             micGain,
-            gateGain,
+            gateGain: null,
+            workletNode: null,
             analyser,
             dataArray: timeData,
             timerId: null,
             gateThresholdPct: prefs.noiseGateThreshold,
             gateOpen: prefs.noiseGateThreshold <= 0,
+            ignoreMute: !!opts.ignoreMute,
             onSpeakingChange,
         };
 
-        // Vocal formant core (~280-1900 Hz) vs breath rumble (~60-240 Hz) & clicks (~2800-9500 Hz)
-        const binHz = (ctx.sampleRate || 48000) / analyser.fftSize;
-        const voiceMinBin = Math.max(1, Math.floor(280 / binHz));
-        const voiceMaxBin = Math.min(freqData.length - 1, Math.ceil(1900 / binHz));
-        const breathMinBin = Math.max(1, Math.floor(60 / binHz));
-        const breathMaxBin = Math.min(freqData.length - 1, Math.ceil(240 / binHz));
-        const clickMinBin = Math.min(freqData.length - 1, Math.floor(2800 / binHz));
-        const clickMaxBin = Math.min(freqData.length - 1, Math.ceil(9500 / binHz));
-        let consecutiveSpeechTicks = 0;
-        let lastSpeechAt = 0;
-        let lastReportedSpeaking = false;
+        // Try AudioWorklet-based 35ms lookahead noise gate (runs on audio thread, zero word-start clipping)
+        let workletReady = false;
+        if (ctx.audioWorklet && typeof AudioWorkletNode === "function") {
+            const gateWorkletCode = `
+                class VoicesLookaheadGate extends AudioWorkletProcessor {
+                    constructor(options) {
+                        super();
+                        const sr = sampleRate || 48000;
+                        this.lookaheadLen = Math.max(128, Math.round(sr * 0.035)); // 35ms ring buffer
+                        this.ring = new Float32Array(this.lookaheadLen);
+                        this.writeIdx = 0;
+                        this.thresholdPct = (options.processorOptions && options.processorOptions.thresholdPct) || 0;
+                        this.muted = !!(options.processorOptions && options.processorOptions.muted);
+                        this.gain = this.thresholdPct <= 0 ? 1.0 : 0.0;
+                        this.gateOpen = this.thresholdPct <= 0;
+                        this.holdSamples = Math.round(sr * 0.35); // 350ms hang time prevents mid-word chopping
+                        this.holdCounter = 0;
+                        this.attackCoeff = Math.exp(-1 / (sr * 0.005));  // 5ms smooth open
+                        this.releaseCoeff = Math.exp(-1 / (sr * 0.080)); // 80ms smooth close
+                        this.lastReported = false;
+                        this.port.onmessage = (e) => {
+                            if (!e.data) return;
+                            if (typeof e.data.thresholdPct === "number") {
+                                this.thresholdPct = Math.max(0, Math.min(100, e.data.thresholdPct));
+                            }
+                            if (typeof e.data.muted === "boolean") {
+                                this.muted = e.data.muted;
+                            }
+                        };
+                    }
+                    process(inputs, outputs) {
+                        const input = inputs[0] && inputs[0][0];
+                        const output = outputs[0] && outputs[0][0];
+                        if (!output) return true;
+                        const n = output.length;
+                        if (!input || this.muted) {
+                            output.fill(0);
+                            if (this.muted && this.lastReported) {
+                                this.lastReported = false;
+                                this.gateOpen = false;
+                                this.port.postMessage({ speaking: false });
+                            }
+                            return true;
+                        }
 
-        proc.timerId = setInterval(() => {
-            if (!proc.ctx || proc.ctx.state === "closed") return;
-            if (isMuted && !opts.ignoreMute) {
-                consecutiveSpeechTicks = 0;
-                if (proc.gateOpen) {
-                    proc.gateOpen = false;
-                    gateGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.02);
+                        // Compute block RMS + peak on incoming audio
+                        let sumSq = 0;
+                        let peak = 0;
+                        for (let i = 0; i < n; i++) {
+                            const s = input[i];
+                            sumSq += s * s;
+                            const a = s < 0 ? -s : s;
+                            if (a > peak) peak = a;
+                        }
+                        const rms = Math.sqrt(sumSq / n);
+                        const level = rms * 0.7 + peak * 0.3;
+
+                        if (this.thresholdPct <= 0) {
+                            // Gate disabled: pass through with zero lookahead delay
+                            for (let i = 0; i < n; i++) {
+                                output[i] = input[i];
+                            }
+                            const speakingNow = level > 0.012;
+                            if (speakingNow !== this.lastReported) {
+                                this.lastReported = speakingNow;
+                                this.port.postMessage({ speaking: speakingNow });
+                            }
+                            return true;
+                        }
+
+                        // Map 0..100 thresholdPct to amplitude threshold (~0.004 to ~0.065)
+                        const openThresh = 0.004 + (this.thresholdPct / 100) * 0.06;
+                        const closeThresh = openThresh * 0.55;
+
+                        if (level >= openThresh) {
+                            this.gateOpen = true;
+                            this.holdCounter = this.holdSamples;
+                        } else if (this.gateOpen) {
+                            if (level >= closeThresh) {
+                                this.holdCounter = this.holdSamples;
+                            } else if (this.holdCounter > 0) {
+                                this.holdCounter -= n;
+                            } else {
+                                this.gateOpen = false;
+                            }
+                        }
+
+                        if (this.gateOpen !== this.lastReported) {
+                            this.lastReported = this.gateOpen;
+                            this.port.postMessage({ speaking: this.gateOpen });
+                        }
+
+                        const target = this.gateOpen ? 1.0 : 0.0;
+                        for (let i = 0; i < n; i++) {
+                            const delayed = this.ring[this.writeIdx];
+                            this.ring[this.writeIdx] = input[i];
+                            this.writeIdx = (this.writeIdx + 1) % this.lookaheadLen;
+                            const coeff = target > this.gain ? this.attackCoeff : this.releaseCoeff;
+                            this.gain = target + coeff * (this.gain - target);
+                            output[i] = delayed * this.gain;
+                        }
+                        return true;
+                    }
                 }
-                if (lastReportedSpeaking && proc.onSpeakingChange) {
-                    lastReportedSpeaking = false;
-                    proc.onSpeakingChange(false);
+                registerProcessor("voices-lookahead-gate", VoicesLookaheadGate);
+            `;
+            const blob = new Blob([gateWorkletCode], { type: "application/javascript" });
+            const blobUrl = URL.createObjectURL(blob);
+            try {
+                await ctx.audioWorklet.addModule(blobUrl);
+                const gateNode = new AudioWorkletNode(ctx, "voices-lookahead-gate", {
+                    numberOfInputs: 1,
+                    numberOfOutputs: 1,
+                    outputChannelCount: [1],
+                    processorOptions: {
+                        thresholdPct: prefs.noiseGateThreshold,
+                        muted: isMuted && !opts.ignoreMute,
+                    },
+                });
+                gateNode.port.onmessage = (ev) => {
+                    if (ev.data && typeof ev.data.speaking === "boolean") {
+                        proc.gateOpen = ev.data.speaking;
+                        if (proc.onSpeakingChange) {
+                            proc.onSpeakingChange(ev.data.speaking);
+                        }
+                    }
+                };
+                micGain.connect(gateNode);
+                gateNode.connect(compressor);
+                compressor.connect(dest);
+                proc.workletNode = gateNode;
+                workletReady = true;
+            } catch (_) {
+                workletReady = false;
+            } finally {
+                URL.revokeObjectURL(blobUrl);
+            }
+        }
+
+        if (!workletReady) {
+            const gateGain = ctx.createGain();
+            gateGain.gain.value = prefs.noiseGateThreshold <= 0 ? 1.0 : 0.0;
+            proc.gateGain = gateGain;
+            micGain.connect(gateGain);
+            gateGain.connect(compressor);
+            compressor.connect(dest);
+
+            const binHz = (ctx.sampleRate || 48000) / analyser.fftSize;
+            const voiceMinBin = Math.max(1, Math.floor(220 / binHz));
+            const voiceMaxBin = Math.min(freqData.length - 1, Math.ceil(3200 / binHz));
+            let lastSpeechAt = 0;
+            let lastReportedSpeaking = false;
+
+            proc.timerId = setInterval(() => {
+                if (!proc.ctx || proc.ctx.state === "closed") return;
+                if (isMuted && !opts.ignoreMute) {
+                    if (proc.gateOpen) {
+                        proc.gateOpen = false;
+                        gateGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.02);
+                    }
+                    if (lastReportedSpeaking && proc.onSpeakingChange) {
+                        lastReportedSpeaking = false;
+                        proc.onSpeakingChange(false);
+                    }
+                    return;
                 }
-                return;
-            }
 
-            const thresholdPct = Number(proc.gateThresholdPct) || 0;
-            analyser.getByteFrequencyData(freqData);
-            let voiceSum = 0;
-            let voicePeak = 0;
-            for (let i = voiceMinBin; i <= voiceMaxBin; i++) {
-                const v = freqData[i];
-                voiceSum += v;
-                if (v > voicePeak) voicePeak = v;
-            }
-            const voiceAvg = voiceSum / Math.max(1, voiceMaxBin - voiceMinBin + 1);
-
-            if (thresholdPct <= 0) {
-                if (!proc.gateOpen) {
-                    proc.gateOpen = true;
-                    gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.01);
+                const thresholdPct = Number(proc.gateThresholdPct) || 0;
+                analyser.getByteFrequencyData(freqData);
+                let voiceSum = 0;
+                let voicePeak = 0;
+                for (let i = voiceMinBin; i <= voiceMaxBin; i++) {
+                    const v = freqData[i];
+                    voiceSum += v;
+                    if (v > voicePeak) voicePeak = v;
                 }
-                const speakingNow = voiceAvg > 12;
-                if (speakingNow !== lastReportedSpeaking && proc.onSpeakingChange) {
-                    lastReportedSpeaking = speakingNow;
-                    proc.onSpeakingChange(speakingNow);
+                const voiceAvg = voiceSum / Math.max(1, voiceMaxBin - voiceMinBin + 1);
+
+                if (thresholdPct <= 0) {
+                    if (!proc.gateOpen) {
+                        proc.gateOpen = true;
+                        gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.01);
+                    }
+                    const speakingNow = voiceAvg > 12;
+                    if (speakingNow !== lastReportedSpeaking && proc.onSpeakingChange) {
+                        lastReportedSpeaking = speakingNow;
+                        proc.onSpeakingChange(speakingNow);
+                    }
+                    return;
                 }
-                return;
-            }
 
-            let breathSum = 0;
-            for (let i = breathMinBin; i <= breathMaxBin; i++) {
-                breathSum += freqData[i];
-            }
-            const breathAvg = breathSum / Math.max(1, breathMaxBin - breathMinBin + 1);
+                const speechScore = (voiceAvg * 0.72 + voicePeak * 0.28) * (100 / 255);
+                const openThreshold = Math.max(10, thresholdPct * 1.2);
+                const closeThreshold = openThreshold * 0.55;
+                const now = performance.now();
 
-            let clickSum = 0;
-            for (let i = clickMinBin; i <= clickMaxBin; i++) {
-                clickSum += freqData[i];
-            }
-            const clickAvg = clickSum / Math.max(1, clickMaxBin - clickMinBin + 1);
-
-            const isClickTransient = clickAvg > voiceAvg * 0.72 && voicePeak < 185;
-            const isBreath = breathAvg > voiceAvg * 1.35 && voicePeak < 150;
-            const speechScore = (voiceAvg * 0.72 + voicePeak * 0.28) * (100 / 255);
-
-            const openThreshold = Math.max(12, thresholdPct * 1.45);
-            const closeThreshold = openThreshold * 0.65;
-            const now = performance.now();
-
-            if (!isClickTransient && !isBreath && speechScore >= openThreshold) {
-                consecutiveSpeechTicks++;
-                // Require ~60ms sustained speech (4 ticks) to open from silence
-                if (proc.gateOpen || consecutiveSpeechTicks >= 4) {
+                if (speechScore >= openThreshold) {
                     lastSpeechAt = now;
                     if (!proc.gateOpen) {
                         proc.gateOpen = true;
-                        gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.008);
+                        gateGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.005);
                     }
-                }
-            } else {
-                consecutiveSpeechTicks = 0;
-                if (proc.gateOpen) {
-                    if (!isClickTransient && !isBreath && speechScore >= closeThreshold) {
+                } else if (proc.gateOpen) {
+                    if (speechScore >= closeThreshold) {
                         lastSpeechAt = now;
-                    } else if (now - lastSpeechAt > 180) {
+                    } else if (now - lastSpeechAt > 350) {
                         proc.gateOpen = false;
-                        gateGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.035);
+                        gateGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.045);
                     }
                 }
-            }
 
-            if (proc.onSpeakingChange && proc.gateOpen !== lastReportedSpeaking) {
-                lastReportedSpeaking = proc.gateOpen;
-                proc.onSpeakingChange(proc.gateOpen);
-            }
-        }, 15);
+                if (proc.onSpeakingChange && proc.gateOpen !== lastReportedSpeaking) {
+                    lastReportedSpeaking = proc.gateOpen;
+                    proc.onSpeakingChange(proc.gateOpen);
+                }
+            }, 15);
+        }
 
         return proc;
     }
@@ -900,7 +1037,9 @@ window.VoicesVoice = (function () {
         if (!entry) return;
         const prefs = loadAudioPrefs();
         const effective = Math.max(0, Math.min(4.0, vol * (prefs.masterVolume / 100)));
-        const gain = ensureGainNode(entry);
+        // Only route through WebAudio GainNode when boosting > 100%; otherwise play directly
+        // through <audio> for zero extra latency and cleaner hardware AEC reference tracking.
+        const gain = entry.gainNode || (effective > 1.0 ? ensureGainNode(entry) : null);
         if (gain) {
             const ctx = getAudioCtx();
             if (ctx) {
@@ -955,7 +1094,7 @@ window.VoicesVoice = (function () {
             participantAudioNodes.set(uid, entry);
         }
 
-        const gain = ensureGainNode(entry);
+        const gain = effective > 1.0 ? ensureGainNode(entry) : null;
         if (gain) {
             const ctx = getAudioCtx();
             if (ctx) {
@@ -999,6 +1138,9 @@ window.VoicesVoice = (function () {
         if (!proc) return;
         try {
             if (proc.timerId) clearInterval(proc.timerId);
+            if (proc.workletNode) {
+                try { proc.workletNode.disconnect(); } catch (_) {}
+            }
             if (proc.rawStream) proc.rawStream.getTracks().forEach((t) => t.stop());
             if (proc.destStream) proc.destStream.getTracks().forEach((t) => t.stop());
             if (proc.ctx) proc.ctx.close().catch(() => {});
@@ -1067,9 +1209,9 @@ window.VoicesVoice = (function () {
             },
             publishDefaults: {
                 audioPreset: isHighQuality
-                    ? { maxBitrate: 64000 }
-                    : (LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 40000 }),
-                dtx: true,
+                    ? { maxBitrate: 96000 }
+                    : (LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 48000 }),
+                dtx: !isHighQuality,
                 red: true,
             },
             rtcConfig: iceServers.length > 0 ? { iceServers } : undefined,
@@ -1445,16 +1587,21 @@ window.VoicesVoice = (function () {
         await room.localParticipant.publishTrack(micProcessor.track, {
             name: "microphone",
             source: LivekitClient && LivekitClient.Track ? LivekitClient.Track.Source.Microphone : undefined,
-            dtx: true,
+            dtx: !isHighQuality,
             red: true,
             audioPreset: isHighQuality
-                ? { maxBitrate: 64000 }
-                : (LivekitClient && LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 40000 }),
+                ? { maxBitrate: 96000 }
+                : (LivekitClient && LivekitClient.AudioPresets ? LivekitClient.AudioPresets.speech : { maxBitrate: 48000 }),
         });
     }
 
     function applyInstantMicMute(muted) {
         let applied = false;
+        if (micProcessor && micProcessor.workletNode) {
+            try {
+                micProcessor.workletNode.port.postMessage({ muted: !!muted });
+            } catch (_) {}
+        }
         if (micProcessor && micProcessor.track) {
             micProcessor.track.enabled = !muted;
             applied = true;

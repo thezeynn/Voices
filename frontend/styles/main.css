@@ -698,12 +698,384 @@ input[type="password"]::-ms-clear {
 }
 
 .voice-bar {
-    border-top: 1px solid var(--border-color);
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
     padding: 10px 12px;
-    background: rgba(35, 165, 90, 0.08);
+    background: var(--bg-sidebar);
     display: flex;
     flex-direction: column;
+    gap: 10px;
+}
+
+[data-theme="light"] .voice-bar {
+    border-top-color: var(--border-color);
+}
+
+.voice-bar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.voice-bar-info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.voice-bar-status {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--success);
+    display: flex;
+    align-items: center;
     gap: 6px;
+}
+
+.voice-bar-channel {
+    font-size: 12px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.voice-disconnect-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease;
+}
+
+.voice-disconnect-btn:hover {
+    color: var(--danger);
+    background: rgba(242, 63, 67, 0.12);
+}
+
+.voice-disconnect-btn svg {
+    width: 15px;
+    height: 15px;
+}
+
+.voice-bar-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+
+.voice-ctrl-btn {
+    flex: 1;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease;
+}
+
+.voice-ctrl-btn:hover {
+    color: var(--text-primary);
+    background: rgba(255, 255, 255, 0.09);
+}
+
+.voice-ctrl-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.voice-ctrl-btn.active-muted {
+    color: var(--text-primary);
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.voice-ctrl-btn.active-green {
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.voice-ctrl-btn.active-green:hover {
+    color: var(--accent);
+    background: rgba(34, 255, 102, 0.2);
+}
+
+[data-theme="light"] .voice-ctrl-btn {
+    background: rgba(0, 0, 0, 0.05);
+}
+
+[data-theme="light"] .voice-ctrl-btn:hover {
+    background: rgba(0, 0, 0, 0.1);
+}
+
+[data-theme="light"] .voice-ctrl-btn.active-muted {
+    background: rgba(0, 0, 0, 0.12);
+}
+
+.voice-ctrl-btn svg {
+    width: 16px;
+    height: 16px;
+}
+
+/* Voice Room Participant Avatar Cards */
+.voice-participants-grid {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 8px 0;
+    width: 100%;
+}
+
+.voice-participants-grid.is-compact {
+    gap: 10px;
+    padding: 0 0 18px 0;
+}
+
+.voice-user-card {
+    width: 184px;
+    min-width: 164px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    padding: 20px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    position: relative;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease, padding 0.18s ease;
+}
+
+.voice-participants-grid.is-compact .voice-user-card {
+    width: auto;
+    min-width: 152px;
+    max-width: 210px;
+    padding: 10px 12px;
+    gap: 6px;
+    border-radius: 12px;
+}
+
+.voice-user-card.is-speaking {
+    border-color: rgba(34, 255, 102, 0.55);
+    box-shadow: 0 0 20px rgba(34, 255, 102, 0.12);
+}
+
+.voice-user-card.is-sharing {
+    border-color: rgba(34, 255, 102, 0.35);
+}
+
+.voice-live-pill {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(242, 63, 67, 0.22);
+    color: #ff6469;
+    border: 1px solid rgba(242, 63, 67, 0.5);
+    line-height: 1.3;
+    display: inline-flex;
+    align-items: center;
+}
+
+.voice-participants-grid.is-compact .voice-live-pill {
+    top: 7px;
+    right: 7px;
+}
+
+.voice-card-avatar-wrap {
+    position: relative;
+    width: 76px;
+    height: 76px;
+    flex-shrink: 0;
+}
+
+.voice-participants-grid.is-compact .voice-card-avatar-wrap {
+    width: 44px;
+    height: 44px;
+}
+
+.voice-card-avatar {
+    width: 76px;
+    height: 76px;
+    border-radius: 50%;
+    background: var(--bg-surface);
+    border: 2px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    font-size: 26px;
+    font-weight: 700;
+    color: var(--text-primary);
+    transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.voice-participants-grid.is-compact .voice-card-avatar {
+    width: 44px;
+    height: 44px;
+    font-size: 16px;
+}
+
+.voice-card-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.voice-user-card.is-speaking .voice-card-avatar {
+    border-color: var(--success);
+    box-shadow: 0 0 0 3px rgba(34, 255, 102, 0.25);
+}
+
+.voice-card-badges {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.voice-card-badge-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--bg-sidebar);
+    border: 2px solid var(--bg-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+}
+
+.voice-participants-grid.is-compact .voice-card-badge-icon {
+    width: 18px;
+    height: 18px;
+}
+
+.voice-participants-grid.is-compact .voice-card-badge-icon svg {
+    width: 10px;
+    height: 10px;
+}
+
+.voice-card-badge-icon.muted,
+.voice-card-badge-icon.deafened {
+    color: var(--danger);
+    background: #1f1316;
+}
+
+.voice-card-badge-icon.open {
+    color: var(--success);
+}
+
+.voice-card-identity {
+    width: 100%;
+    text-align: center;
+    min-width: 0;
+}
+
+.voice-card-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.voice-participants-grid.is-compact .voice-card-name {
+    font-size: 12.5px;
+}
+
+.voice-card-username {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin-top: 2px;
+}
+
+.voice-participants-grid.is-compact .voice-card-username {
+    display: none;
+}
+
+.voice-card-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 11.5px;
+    min-height: 20px;
+}
+
+.voice-participants-grid.is-compact .voice-card-status-row {
+    font-size: 11px;
+    min-height: 16px;
+}
+
+.voice-card-volume {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(255, 255, 255, 0.04);
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 11px;
+}
+
+[data-theme="light"] .voice-card-volume {
+    background: rgba(0, 0, 0, 0.05);
+}
+
+.screen-share-card {
+    width: 100%;
+    max-width: min(100%, 880px);
+    margin: 0 auto;
+    padding: 14px;
+}
+
+.screen-player-box {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #0b0d12;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+}
+
+.screen-player-box video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
+.screen-player-box:fullscreen {
+    max-width: none;
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+    border: none;
 }
 
 /* Center Content */
