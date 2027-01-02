@@ -10,7 +10,7 @@ use crate::state::{AppStore, MainScreen};
 fn empty_notice_box(msg: &str) -> impl IntoView {
     let text = msg.to_string();
     view! {
-        <div style="background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px;">
+        <div style="background:var(--bg-surface); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px;">
             {text}
         </div>
     }
@@ -874,7 +874,7 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
                 </div>
             </form>
             {move || status_msg.get().map(|m| view! {
-                <div style="background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px; margin:4px 0 8px 0;">
+                <div style="background:var(--bg-surface); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px; margin:4px 0 8px 0;">
                     {m}
                 </div>
             })}

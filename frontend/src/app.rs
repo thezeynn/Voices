@@ -930,64 +930,120 @@ fn MainShell(store: AppStore) -> impl IntoView {
                     </div>
                 })}
 
-                {move || store.active_dm_call.get().map(|dm_cid| view! {
+                {move || store.active_dm_call.get().map(|dm_cid| {
+                    let dm_peer_label = move || -> String {
+                        store.conversations
+                            .get()
+                            .into_iter()
+                            .find(|c| c.id == dm_cid)
+                            .map(|c| c.peer.display_name)
+                            .unwrap_or_else(|| "Direkt Arama".to_string())
+                    };
+                    view! {
                     <div class="voice-bar">
-                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                            <div style="min-width:0;">
-                                <div style="font-size:12px; font-weight:600; color:var(--success); display:flex; align-items:center; gap:6px;">
-                                    <span class="status-dot status-online"></span>
-                                    <span>"Sesli Arama"</span>
+                        <div class="voice-bar-header">
+                            <div class="voice-bar-info">
+                                <div
+                                    class="voice-bar-status"
+                                    style=move || if store.voice_status.get().starts_with("Bağlandı") {
+                                        "color:var(--success);"
+                                    } else {
+                                        "color:var(--warning);"
+                                    }
+                                >
+                                    <span class=move || if store.voice_status.get().starts_with("Bağlandı") {
+                                        "status-dot status-online"
+                                    } else {
+                                        "status-dot status-idle"
+                                    }></span>
+                                    <span>{move || {
+                                        let s = store.voice_status.get();
+                                        if s.starts_with("Bağlandı") {
+                                            "Ses Bağlı".to_string()
+                                        } else {
+                                            s
+                                        }
+                                    }}</span>
                                 </div>
-                                <div style="font-size:11px; color:var(--text-secondary);">
-                                    {move || store.voice_status.get()}
+                                <div class="voice-bar-channel">
+                                    {dm_peer_label}
                                 </div>
                             </div>
-                            <div style="display:flex; gap:4px;">
-                                <button
-                                    class=move || if store.voice_muted.get() { "icon-btn danger" } else { "icon-btn" }
-                                    disabled=move || store.voice_deafened.get()
-                                    title=move || if store.voice_deafened.get() { "Sağırlaştırma açıkken mikrofon açılamaz" } else if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
-                                    on:click=move |_| {
-                                        if store.voice_deafened.get_untracked() {
-                                            return;
-                                        }
-                                        let next = !store.voice_muted.get();
-                                        store.voice_muted.set(next);
+                            <button
+                                class="voice-disconnect-btn"
+                                title="Aramayı Bitir"
+                                on:click=move |_| leave_dm_call(store, dm_cid)
+                            >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
+                                    <line x1="22" y1="2" x2="2" y2="22"/>
+                                </svg>
+                            </button>
+                        </div>
+                        <div class="voice-bar-controls">
+                            <button
+                                class=move || if store.voice_muted.get() { "voice-ctrl-btn active-muted" } else { "voice-ctrl-btn" }
+                                disabled=move || store.voice_deafened.get()
+                                title=move || if store.voice_deafened.get() { "Sağırlaştırma açıkken mikrofon açılamaz" } else if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }
+                                on:click=move |_| {
+                                    if store.voice_deafened.get_untracked() {
+                                        return;
+                                    }
+                                    let next = !store.voice_muted.get();
+                                    store.voice_muted.set(next);
+                                    spawn_local(async move {
+                                        let _ = voice_bridge::setMuted(next).await;
+                                    });
+                                }
+                            >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                    <path d="M3 8a5 5 0 0 0 10 0"/>
+                                    <path d="M8 13v2"/>
+                                    {move || store.voice_muted.get().then(|| view! { <path d="M2.5 2.5l11 11" stroke-width="1.7"/> })}
+                                </svg>
+                            </button>
+                            <button
+                                class=move || if store.voice_deafened.get() { "voice-ctrl-btn active-muted" } else { "voice-ctrl-btn" }
+                                title=move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }
+                                on:click=move |_| {
+                                    let next = !store.voice_deafened.get();
+                                    store.voice_deafened.set(next);
+                                    voice_bridge::setDeafened(next);
+                                    if next && !store.voice_muted.get_untracked() {
+                                        store.voice_muted.set(true);
                                         spawn_local(async move {
-                                            let _ = voice_bridge::setMuted(next).await;
+                                            let _ = voice_bridge::setMuted(true).await;
                                         });
                                     }
-                                >
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3 8a5 5 0 0 0 10 0"/><path d="M8 13v2"/></svg>
-                                </button>
-                                <button
-                                    class=move || if store.voice_deafened.get() { "icon-btn danger" } else { "icon-btn" }
-                                    title=move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }
-                                    on:click=move |_| {
-                                        let next = !store.voice_deafened.get();
-                                        store.voice_deafened.set(next);
-                                        voice_bridge::setDeafened(next);
-                                        if next && !store.voice_muted.get_untracked() {
-                                            store.voice_muted.set(true);
-                                            spawn_local(async move {
-                                                let _ = voice_bridge::setMuted(true).await;
-                                            });
-                                        }
+                                }
+                            >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                    {move || store.voice_deafened.get().then(|| view! { <path d="M2.5 2.5l11 11" stroke-width="1.7"/> })}
+                                </svg>
+                            </button>
+                            <button
+                                class=move || if store.screen_sharing_active.get() { "voice-ctrl-btn active-green" } else { "voice-ctrl-btn" }
+                                title=move || if store.screen_sharing_active.get() { "Ekran Paylaşımını Durdur" } else { "Ekran Paylaş (720p 30FPS)" }
+                                on:click=move |_| {
+                                    if store.screen_sharing_active.get_untracked() {
+                                        stop_screen_share(store, None, Some(dm_cid));
+                                    } else {
+                                        store.screen_share_modal.set(Some((None, Some(dm_cid))));
                                     }
-                                >
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9V8a5 5 0 0 1 10 0v1"/><rect x="2" y="9" width="2.5" height="4" rx="1"/><rect x="11.5" y="9" width="2.5" height="4" rx="1"/></svg>
-                                </button>
-                                <button
-                                    class="icon-btn danger"
-                                    title="Aramayı Bitir"
-                                    on:click=move |_| leave_dm_call(store, dm_cid)
-                                >
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3l10 10M13 3L3 13"/></svg>
-                                </button>
-                            </div>
+                                }
+                            >
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                                    <rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/>
+                                    <path d="M5.5 14h5M8 11.5V14"/>
+                                </svg>
+                            </button>
                         </div>
                     </div>
-                })}
+                }})}
 
                 {move || store.active_voice_channel.get().map(|vc_id| {
                     let voice_channel_label = move || -> String {
@@ -1279,7 +1335,13 @@ fn MainShell(store: AppStore) -> impl IntoView {
             // CENTER CONTENT
             <main class="center-pane">
                 {move || match store.main_screen.get() {
-                    MainScreen::Dashboard => view! { <DashboardView store=store /> }.into_any(),
+                    MainScreen::Dashboard => view! {
+                        <DashboardView
+                            store=store
+                            on_open_dm=open_dm
+                            on_open_group=open_group
+                        />
+                    }.into_any(),
                     MainScreen::FriendsAll | MainScreen::FriendsOnline | MainScreen::FriendsIncoming | MainScreen::FriendsOutgoing => {
                         view! { <FriendsView store=store /> }.into_any()
                     }
@@ -2365,7 +2427,11 @@ fn MainShell(store: AppStore) -> impl IntoView {
 }
 
 #[component]
-fn DashboardView(store: AppStore) -> impl IntoView {
+fn DashboardView(
+    store: AppStore,
+    on_open_dm: impl Fn(Uuid) + Copy + Send + Sync + 'static,
+    on_open_group: impl Fn(Uuid) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
     view! {
         <div class="center-header">
             <strong>"Ana Sayfa"</strong>
@@ -2394,6 +2460,246 @@ fn DashboardView(store: AppStore) -> impl IntoView {
                     <button class="btn btn-surface" on:click=move |_| store.main_screen.set(MainScreen::FriendsAll)>"Arkadaşları Gör"</button>
                 </div>
             </div>
+
+            {move || {
+                let friends_data = store.friends.get();
+                let online_count = friends_data
+                    .friends
+                    .iter()
+                    .filter(|u| matches!(u.status, voices_shared::PresenceStatus::Online | voices_shared::PresenceStatus::Idle | voices_shared::PresenceStatus::Dnd))
+                    .count();
+                let incoming_count = friends_data.incoming_requests.len();
+                let convs = store.conversations.get();
+                let unread_dm_count: i64 = convs.iter().map(|c| c.unread_count.max(0)).sum();
+                let groups_list = store.groups.get();
+                let groups_count = groups_list.len();
+                let first_group_id = groups_list.first().map(|g| g.id);
+
+                view! {
+                    <div class="dashboard-stats-grid">
+                        <button type="button" class="dashboard-stat-card" on:click=move |_| store.main_screen.set(MainScreen::FriendsOnline)>
+                            <div>
+                                <div class="dashboard-stat-label">"Çevrimiçi Arkadaşlar"</div>
+                                <div class="dashboard-stat-value">{online_count}</div>
+                            </div>
+                            <span class="dashboard-stat-icon">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                                    <circle cx="9" cy="7" r="4"/>
+                                    <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                                    <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                                </svg>
+                            </span>
+                        </button>
+
+                        <button type="button" class="dashboard-stat-card" on:click=move |_| store.main_screen.set(MainScreen::DirectMessages)>
+                            <div>
+                                <div class="dashboard-stat-label">"Okunmamış Mesajlar"</div>
+                                <div class="dashboard-stat-value">{unread_dm_count}</div>
+                            </div>
+                            <span class="dashboard-stat-icon">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                                </svg>
+                            </span>
+                        </button>
+
+                        <button type="button" class="dashboard-stat-card" on:click=move |_| store.main_screen.set(MainScreen::FriendsIncoming)>
+                            <div>
+                                <div class="dashboard-stat-label">"Gelen İstekler"</div>
+                                <div class="dashboard-stat-value">{incoming_count}</div>
+                            </div>
+                            <span class="dashboard-stat-icon">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                                    <circle cx="8.5" cy="7" r="4"/>
+                                    <line x1="20" y1="8" x2="20" y2="14"/>
+                                    <line x1="17" y1="11" x2="23" y2="11"/>
+                                </svg>
+                            </span>
+                        </button>
+
+                        <button
+                            type="button"
+                            class="dashboard-stat-card"
+                            on:click=move |_| {
+                                if let Some(gid) = first_group_id {
+                                    on_open_group(gid);
+                                } else {
+                                    store.main_screen.set(MainScreen::GroupCreate);
+                                }
+                            }
+                        >
+                            <div>
+                                <div class="dashboard-stat-label">"Gruplarım"</div>
+                                <div class="dashboard-stat-value">{groups_count}</div>
+                            </div>
+                            <span class="dashboard-stat-icon">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                                    <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                                    <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                                    <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+                                </svg>
+                            </span>
+                        </button>
+                    </div>
+                }
+            }}
+
+            {move || {
+                let incoming = store.friends.get().incoming_requests;
+                let has_incoming = !incoming.is_empty();
+                let cols_class = if has_incoming { "dashboard-columns" } else { "dashboard-columns single" };
+                view! {
+                    <div class=cols_class>
+                        <div class="card" style="margin-bottom:0;">
+                            <div class="dashboard-section-header">
+                                <h3>"Son Sohbetler"</h3>
+                                <button type="button" class="btn btn-ghost btn-sm" on:click=move |_| store.main_screen.set(MainScreen::DirectMessages)>
+                                    "Tümünü Gör"
+                                </button>
+                            </div>
+                            {move || {
+                                let convs: Vec<_> = store.conversations.get().into_iter().take(4).collect();
+                                if convs.is_empty() {
+                                    view! {
+                                        <p style="color:var(--text-secondary); font-size:13px;">
+                                            "Henüz direkt mesaj sohbetin yok."
+                                        </p>
+                                    }.into_any()
+                                } else {
+                                    let me_id = store.current_user.get_untracked().map(|u| u.id);
+                                    view! {
+                                        <div style="display:flex; flex-direction:column; gap:6px;">
+                                            {convs.into_iter().map(|c| {
+                                                let cid = c.id;
+                                                let st_class = format!("status-dot status-{}", c.peer.status.as_str());
+                                                let initial = c.peer.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                                let avatar = c.peer.avatar_url.map(|u| api::resolve_media_url(&u));
+                                                let preview = match &c.last_message {
+                                                    Some(m) if m.deleted_at.is_some() => "[Mesaj silindi]".to_string(),
+                                                    Some(m) => {
+                                                        let prefix = if Some(m.sender.id) == me_id { "Ben: " } else { "" };
+                                                        let text = if m.content.trim().is_empty() {
+                                                            "Ek gönderildi".to_string()
+                                                        } else {
+                                                            let mut p: String = m.content.chars().take(48).collect();
+                                                            if m.content.chars().count() > 48 {
+                                                                p.push_str("...");
+                                                            }
+                                                            p
+                                                        };
+                                                        format!("{}{}", prefix, text)
+                                                    }
+                                                    None => format!("@{}", c.peer.username),
+                                                };
+                                                view! {
+                                                    <div class="list-row" style="cursor:pointer; margin-bottom:0;" on:click=move |_| on_open_dm(cid)>
+                                                        <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                                                            <div class="avatar-wrap">
+                                                                <div class="avatar sm">
+                                                                    {match avatar {
+                                                                        Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                                        None => view! { <span>{initial}</span> }.into_any(),
+                                                                    }}
+                                                                </div>
+                                                                <span class=st_class></span>
+                                                            </div>
+                                                            <div style="min-width:0; flex:1;">
+                                                                <div style="font-weight:600; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                                                    {c.peer.display_name}
+                                                                </div>
+                                                                <div style="font-size:12px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                                                    {preview}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        {(c.unread_count > 0).then(|| view! { <span class="badge">{c.unread_count}</span> })}
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_any()
+                                }
+                            }}
+                        </div>
+
+                        {has_incoming.then(|| view! {
+                            <div class="card" style="margin-bottom:0;">
+                                <div class="dashboard-section-header">
+                                    <h3>"Bekleyen Arkadaşlık İstekleri"</h3>
+                                    <button type="button" class="btn btn-ghost btn-sm" on:click=move |_| store.main_screen.set(MainScreen::FriendsIncoming)>
+                                        "Tümü"
+                                    </button>
+                                </div>
+                                <div style="display:flex; flex-direction:column; gap:6px;">
+                                    {incoming.into_iter().take(3).map(|req| {
+                                        let rid = req.id;
+                                        let sender_clone = req.sender.clone();
+                                        let initial = req.sender.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                        let avatar = req.sender.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                        view! {
+                                            <div class="list-row" style="margin-bottom:0;">
+                                                <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                                                    <div class="avatar sm">
+                                                        {match avatar {
+                                                            Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                            None => view! { <span>{initial}</span> }.into_any(),
+                                                        }}
+                                                    </div>
+                                                    <div style="min-width:0; flex:1;">
+                                                        <div style="font-weight:600; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                                            {req.sender.display_name}
+                                                        </div>
+                                                        <div style="font-size:12px; color:var(--text-secondary);">
+                                                            {format!("@{}", req.sender.username)}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div style="display:flex; gap:6px;">
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-success btn-sm"
+                                                        on:click=move |_| {
+                                                            let s = sender_clone.clone();
+                                                            store.friends.update(|f| {
+                                                                f.incoming_requests.retain(|r| r.id != rid);
+                                                                if !f.friends.iter().any(|u| u.id == s.id) {
+                                                                    f.friends.push(s);
+                                                                }
+                                                            });
+                                                            spawn_local(async move {
+                                                                if let Err(e) = api::accept_friend_request(rid).await {
+                                                                    store.show_toast(true, e);
+                                                                }
+                                                            });
+                                                        }
+                                                    >"Kabul Et"</button>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-danger btn-sm"
+                                                        on:click=move |_| {
+                                                            store.friends.update(|f| {
+                                                                f.incoming_requests.retain(|r| r.id != rid);
+                                                            });
+                                                            spawn_local(async move {
+                                                                if let Err(e) = api::reject_friend_request(rid).await {
+                                                                    store.show_toast(true, e);
+                                                                }
+                                                            });
+                                                        }
+                                                    >"Reddet"</button>
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            </div>
+                        })}
+                    </div>
+                }
+            }}
         </div>
     }
 }
