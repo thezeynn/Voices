@@ -367,7 +367,7 @@ pub fn UserProfileModal(
                                     </button>
                                 </>
                             })}
-                            <button class="btn btn-ghost btn-sm" on:click=move |_| target.set(None)>"Kapat"</button>
+                            <button class="btn btn-danger btn-sm" on:click=move |_| target.set(None)>"Kapat"</button>
                         </div>
                     </div>
                 </div>
@@ -475,7 +475,7 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                 </button>
             </div>
 
-            <div style="display:flex; gap:8px; align-items:center; margin: 4px 0 12px 0;">
+            <div class="search-input-wrap" style="margin: 4px 0 12px 0;">
                 <input
                     class="input"
                     type="text"
@@ -484,7 +484,18 @@ pub fn FriendsView(store: AppStore) -> impl IntoView {
                     on:input=move |ev| filter_query.set(event_target_value(&ev))
                 />
                 {move || (!filter_query.get().is_empty()).then(|| view! {
-                    <button type="button" class="btn btn-surface btn-sm" on:click=move |_| filter_query.set(String::new())>"Temizle"</button>
+                    <button
+                        type="button"
+                        class="search-input-action"
+                        title="Temizle"
+                        aria-label="Temizle"
+                        on:click=move |_| filter_query.set(String::new())
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="18" y1="6" x2="6" y2="18"/>
+                            <line x1="6" y1="6" x2="18" y2="18"/>
+                        </svg>
+                    </button>
                 })}
             </div>
 
@@ -840,15 +851,27 @@ pub fn UserSearchView(store: AppStore) -> impl IntoView {
             <button class="btn btn-surface btn-sm" on:click=move |_| store.main_screen.set(MainScreen::FriendsAll)>"Arkadaşlara Dön"</button>
         </div>
         <div class="center-body">
-            <form class="card" style="display:flex; gap:10px;" on:submit=do_search>
-                <input
-                    class="input"
-                    type="text"
-                    placeholder="Tam veya kısmi kullanıcı adıyla ara..."
-                    prop:value=move || query.get()
-                    on:input=move |ev| query.set(event_target_value(&ev))
-                />
-                <button class="btn btn-primary" type="submit">"Ara"</button>
+            <form class="card" on:submit=do_search>
+                <div class="search-input-wrap">
+                    <input
+                        class="input"
+                        type="text"
+                        placeholder="Tam veya kısmi kullanıcı adıyla ara..."
+                        prop:value=move || query.get()
+                        on:input=move |ev| query.set(event_target_value(&ev))
+                    />
+                    <button
+                        class="search-input-action"
+                        type="submit"
+                        title="Ara"
+                        aria-label="Ara"
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="11" cy="11" r="8"/>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                        </svg>
+                    </button>
+                </div>
             </form>
             {move || status_msg.get().map(|m| view! {
                 <div style="background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); padding:10px 14px; border-radius:var(--radius-sm); font-size:13px; margin:4px 0 8px 0;">

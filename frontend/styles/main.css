@@ -248,6 +248,50 @@ input[type="password"]::-ms-clear {
     display: block;
 }
 
+.search-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+}
+
+.search-input-wrap .input {
+    padding-right: 38px;
+}
+
+.search-input-action {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.search-input-action:hover {
+    color: var(--text-primary);
+    background: var(--bg-surface);
+}
+
+button.search-input-action:active:not(:disabled) {
+    transform: translateY(-50%);
+}
+
+.search-input-action svg {
+    width: 16px;
+    height: 16px;
+    display: block;
+}
+
 /* Custom Themed Titlebar */
 .titlebar {
     height: 38px;
@@ -683,7 +727,7 @@ input[type="password"]::-ms-clear {
     border-color: transparent;
 }
 .icon-btn.ghost:hover {
-    background: var(--bg-surface);
+    background: var(--bg-surface-hover);
 }
 
 .icon-btn.danger {
@@ -1354,6 +1398,12 @@ input[type="password"]::-ms-clear {
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
     margin-bottom: 8px;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.list-row:hover {
+    background: var(--bg-surface);
+    border-color: var(--border-strong);
 }
 
 .typing-line {
