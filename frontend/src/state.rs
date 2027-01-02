@@ -92,6 +92,7 @@ pub struct AppStore {
     pub screen_viewers: RwSignal<HashMap<Uuid, Vec<UserSummary>>>,
     pub screen_share_audio: RwSignal<bool>,
     pub overlay_enabled: RwSignal<bool>,
+    pub autostart_enabled: RwSignal<Option<bool>>,
 }
 
 impl AppStore {
@@ -147,6 +148,7 @@ impl AppStore {
                     .map(|v| v == "true")
                     .unwrap_or(false),
             ),
+            autostart_enabled: RwSignal::new(None),
         }
     }
 

@@ -510,7 +510,6 @@ pub fn start_dm_call_inner(store: AppStore, conversation_id: Uuid, is_accept: bo
                         if store.active_dm_call.get_untracked() == Some(conversation_id)
                             && store.pending_dm_call.get_untracked().is_some()
                         {
-                            store.show_toast(false, "Arama yanıtlanmadı.");
                             leave_dm_call(store, conversation_id);
                         }
                     });

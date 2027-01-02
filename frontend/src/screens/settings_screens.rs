@@ -221,15 +221,15 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
     let status = RwSignal::new(Option::<String>::None);
     let save_gen = RwSignal::new(0u64);
     let settings_loading = RwSignal::new(false);
-    let autostart_enabled = RwSignal::new(false);
 
     Effect::new(move |_| {
-        spawn_local(async move {
-            let val = crate::voice_bridge::getAutostartEnabled().await;
-            if let Some(b) = val.as_bool() {
-                let _ = autostart_enabled.try_set(b);
-            }
-        });
+        if store.autostart_enabled.get_untracked().is_none() {
+            spawn_local(async move {
+                let val = crate::voice_bridge::getAutostartEnabled().await;
+                let b = val.as_bool().unwrap_or(false);
+                let _ = store.autostart_enabled.try_set(Some(b));
+            });
+        }
     });
 
     Effect::new(move |_| {
@@ -376,21 +376,23 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                 _ => view! {
                     <div class="card">
                         <h3 style="margin-bottom:12px;">"Uygulama ve Durum"</h3>
+                        {move || store.autostart_enabled.get().map(|_| view! {
                         <label class="list-row" style="margin-bottom:14px;">
                             <span>"Windows açılışında otomatik başlat (Sistem tepsisinde gizli)"</span>
                             {animated_toggle(
-                                move || autostart_enabled.get(),
+                                move || store.autostart_enabled.get().unwrap_or(false),
                                 move |checked| {
-                                    autostart_enabled.set(checked);
+                                    store.autostart_enabled.set(Some(checked));
                                     spawn_local(async move {
                                         if crate::voice_bridge::setAutostartEnabled(checked).await.is_err() {
-                                            autostart_enabled.set(!checked);
+                                            store.autostart_enabled.set(Some(!checked));
                                             store.show_toast(true, "Başlangıç ayarı güncellenemedi");
                                         }
                                     });
                                 },
                             )}
                         </label>
+                        })}
                         <label class="list-row" style="margin-bottom:14px;">
                             <span>"Oyun İçi Ses Katmanı (Sol üst köşede konuşanları göster)"</span>
                             {animated_toggle(

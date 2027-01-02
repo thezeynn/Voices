@@ -2325,9 +2325,9 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                     on:click=move |_| share_audio.update(|v| *v = !*v)
                                     style=move || {
                                         if share_audio.get() {
-                                            "display:inline-flex; align-items:center; gap:9px; padding:7px 11px; border-radius:8px; background:var(--accent-soft); border:1px solid rgba(34,255,102,0.35); color:var(--text-primary); cursor:pointer; font-size:12px; font-weight:500; transition:all 0.15s ease;"
+                                            "display:inline-flex; align-items:center; gap:9px; padding:7px 11px; border-radius:8px; background:var(--accent-soft); border:none; color:var(--text-primary); cursor:pointer; font-size:12px; font-weight:500; transition:all 0.15s ease;"
                                         } else {
-                                            "display:inline-flex; align-items:center; gap:9px; padding:7px 11px; border-radius:8px; background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); cursor:pointer; font-size:12px; font-weight:500; transition:all 0.15s ease;"
+                                            "display:inline-flex; align-items:center; gap:9px; padding:7px 11px; border-radius:8px; background:var(--bg-surface); border:none; color:var(--text-secondary); cursor:pointer; font-size:12px; font-weight:500; transition:all 0.15s ease;"
                                         }
                                     }
                                 >
