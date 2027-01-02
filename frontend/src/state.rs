@@ -89,6 +89,9 @@ pub struct AppStore {
     pub mic_permission_modal: RwSignal<Option<PendingMicAction>>,
     pub watching_screen_user: RwSignal<Option<Uuid>>,
     pub screen_remote_ready: RwSignal<u64>,
+    pub screen_viewers: RwSignal<HashMap<Uuid, Vec<UserSummary>>>,
+    pub screen_share_audio: RwSignal<bool>,
+    pub overlay_enabled: RwSignal<bool>,
 }
 
 impl AppStore {
@@ -135,6 +138,15 @@ impl AppStore {
             mic_permission_modal: RwSignal::new(None),
             watching_screen_user: RwSignal::new(None),
             screen_remote_ready: RwSignal::new(0),
+            screen_viewers: RwSignal::new(HashMap::new()),
+            screen_share_audio: RwSignal::new(false),
+            overlay_enabled: RwSignal::new(
+                web_sys::window()
+                    .and_then(|w| w.local_storage().ok().flatten())
+                    .and_then(|s| s.get_item("voices_overlay_enabled").ok().flatten())
+                    .map(|v| v == "true")
+                    .unwrap_or(false),
+            ),
         }
     }
 

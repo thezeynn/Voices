@@ -1,4 +1,8 @@
+mod audio_loopback;
 mod capture;
+mod overlay;
+
+use tauri::Manager;
 
 #[tauri::command]
 fn win_minimize(window: tauri::Window) {
@@ -280,6 +284,7 @@ pub fn run() {
             let _ = tray_builder.build(app)?;
 
             let handle = app.handle().clone();
+            overlay::init_overlay_window(&handle);
             std::thread::spawn(move || {
                 // Check on startup after 3 seconds, then every 5 minutes while running
                 std::thread::sleep(std::time::Duration::from_secs(3));
@@ -291,9 +296,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        overlay::on_main_focus_changed(window.app_handle(), false);
+                    }
+                    tauri::WindowEvent::Focused(focused) => {
+                        overlay::on_main_focus_changed(window.app_handle(), *focused);
+                    }
+                    _ => {}
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -309,7 +323,11 @@ pub fn run() {
             set_autostart_enabled,
             capture::list_capture_sources,
             capture::start_native_capture,
-            capture::stop_native_capture
+            capture::stop_native_capture,
+            audio_loopback::start_audio_loopback,
+            audio_loopback::stop_audio_loopback,
+            overlay::update_voice_overlay,
+            overlay::get_voice_overlay_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voices desktop application");

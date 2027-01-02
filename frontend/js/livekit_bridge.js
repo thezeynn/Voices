@@ -251,6 +251,8 @@ window.VoicesVoice = (function () {
     let pttCallback = null;
     let pttActiveDown = false;
     let qualityCallback = null;
+    let disconnectCallback = null;
+    let intentionalLeave = false;
     let micTestState = null;
     let micProcessor = null;
 
@@ -701,6 +703,10 @@ window.VoicesVoice = (function () {
         qualityCallback = typeof cb === "function" ? cb : null;
     }
 
+    function setDisconnectListener(cb) {
+        disconnectCallback = typeof cb === "function" ? cb : null;
+    }
+
     function stopMicTest() {
         if (!micTestState) return;
         try {
@@ -1007,6 +1013,7 @@ window.VoicesVoice = (function () {
         if (myJoinGen !== joinGen) {
             return false;
         }
+        intentionalLeave = false;
 
         const prefs = loadAudioPrefs();
         pttEnabled = prefs.pttEnabled;
@@ -1110,6 +1117,12 @@ window.VoicesVoice = (function () {
             }
         });
 
+        room.on(LivekitClient.RoomEvent.Disconnected, (reason) => {
+            if (!intentionalLeave && myJoinGen === joinGen && room === nextRoom && typeof disconnectCallback === "function") {
+                disconnectCallback("livekit", reason ? String(reason) : "disconnected");
+            }
+        });
+
         const preMicPromise = createProcessedMic(prefs, {
             echoCancellation: true,
             onSpeakingChange,
@@ -1198,6 +1211,12 @@ window.VoicesVoice = (function () {
                     q === 3 ? "İyi" :
                     q >= 4 ? "Zayıf" : "Bilinmiyor";
                 qualityCallback(label);
+            }
+        });
+
+        client.on("connection-state-change", (curState, _prevState, reason) => {
+            if (curState === "DISCONNECTED" && !intentionalLeave && myJoinGen === joinGen && agoraSession === session && typeof disconnectCallback === "function") {
+                disconnectCallback("agora", reason ? String(reason) : "disconnected");
             }
         });
 
@@ -1298,6 +1317,17 @@ window.VoicesVoice = (function () {
                 qualityCallback(label);
             }
         });
+
+        let dailyDisconnectFired = false;
+        const fireDailyDisconnect = (reason) => {
+            if (dailyDisconnectFired) return;
+            if (!intentionalLeave && myJoinGen === joinGen && dailyCall === callObject && typeof disconnectCallback === "function") {
+                dailyDisconnectFired = true;
+                disconnectCallback("daily", reason);
+            }
+        };
+        callObject.on("left-meeting", () => fireDailyDisconnect("left-meeting"));
+        callObject.on("error", (ev) => fireDailyDisconnect(ev && ev.errorMsg ? String(ev.errorMsg) : "error"));
 
         await callObject.join({
             url: roomUrl,
@@ -1454,6 +1484,7 @@ window.VoicesVoice = (function () {
     }
 
     async function leave() {
+        intentionalLeave = true;
         joinGen++;
         const hadConnection = isVoiceConnected();
         const activeRoom = room;
@@ -1548,7 +1579,46 @@ window.VoicesVoice = (function () {
         setAudioPrefs,
         setPttListener,
         setConnectionQualityListener,
+        setDisconnectListener,
         startMicTest,
         stopMicTest,
+    };
+})();
+
+window.VoicesOverlay = (function () {
+    function tauriInvoke(cmd, args) {
+        if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
+            return window.__TAURI__.core.invoke(cmd, args);
+        }
+        if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
+            return window.__TAURI_INTERNALS__.invoke(cmd, args);
+        }
+        return Promise.resolve(null);
+    }
+
+    return {
+        update: function (active, participantsJson) {
+            try {
+                const participants = JSON.parse(participantsJson || "[]");
+                tauriInvoke("update_voice_overlay", { active: !!active, participants }).catch(() => {});
+            } catch (_) {}
+        },
+        listen: function (onUpdate) {
+            if (window.__TAURI__ && window.__TAURI__.event && typeof window.__TAURI__.event.listen === "function") {
+                window.__TAURI__.event.listen("voice-overlay-update", (ev) => {
+                    try {
+                        onUpdate(JSON.stringify(ev.payload || []));
+                    } catch (_) {}
+                }).catch(() => {});
+            }
+        },
+        getInitial: async function () {
+            try {
+                const res = await tauriInvoke("get_voice_overlay_state");
+                return JSON.stringify(res || []);
+            } catch (_) {
+                return "[]";
+            }
+        },
     };
 })();

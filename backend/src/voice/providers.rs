@@ -40,6 +40,14 @@ impl VoiceProvider {
             _ => Self::LiveKit,
         }
     }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::LiveKit => Self::Agora,
+            Self::Agora => Self::Daily,
+            Self::Daily => Self::LiveKit,
+        }
+    }
 }
 
 pub struct VoiceCredentials {
@@ -47,6 +55,15 @@ pub struct VoiceCredentials {
     pub app_id: String,
     pub url: String,
     pub token: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct VoiceConfigRow {
+    active_provider: String,
+    auto_rotate: bool,
+    livekit_cooldown_until: Option<chrono::DateTime<Utc>>,
+    agora_cooldown_until: Option<chrono::DateTime<Utc>>,
+    daily_cooldown_until: Option<chrono::DateTime<Utc>>,
 }
 
 pub async fn get_active_voice_provider(db: &PgPool) -> VoiceProvider {
@@ -61,14 +78,89 @@ pub async fn get_active_voice_provider(db: &PgPool) -> VoiceProvider {
     }
 }
 
-pub async fn issue_voice_credentials(
+pub async fn rotate_voice_provider(
     db: &PgPool,
+    failed_provider: VoiceProvider,
+) -> AppResult<(VoiceProvider, bool)> {
+    let cfg: Option<VoiceConfigRow> = sqlx::query_as(
+        r#"
+        SELECT active_provider, auto_rotate, livekit_cooldown_until, agora_cooldown_until, daily_cooldown_until
+        FROM voice_config
+        WHERE id = 1
+        "#,
+    )
+    .fetch_optional(db)
+    .await?;
+
+    let Some(cfg) = cfg else {
+        return Ok((VoiceProvider::LiveKit, false));
+    };
+
+    let current = VoiceProvider::from_str_lossy(&cfg.active_provider);
+    if !cfg.auto_rotate || current != failed_provider {
+        return Ok((current, false));
+    }
+
+    let now = Utc::now();
+    let is_available = |p: VoiceProvider| -> bool {
+        let cd = match p {
+            VoiceProvider::LiveKit => cfg.livekit_cooldown_until,
+            VoiceProvider::Agora => cfg.agora_cooldown_until,
+            VoiceProvider::Daily => cfg.daily_cooldown_until,
+        };
+        cd.map_or(true, |until| until <= now)
+    };
+
+    let first = failed_provider.next();
+    let second = first.next();
+    let next_provider = if is_available(first) {
+        first
+    } else if is_available(second) {
+        second
+    } else {
+        first
+    };
+
+    let cooldown_until = now + chrono::Duration::minutes(30);
+    let query = match failed_provider {
+        VoiceProvider::LiveKit => {
+            "UPDATE voice_config SET active_provider = $1, livekit_cooldown_until = $2, updated_at = NOW() WHERE id = 1 AND active_provider = $3"
+        }
+        VoiceProvider::Agora => {
+            "UPDATE voice_config SET active_provider = $1, agora_cooldown_until = $2, updated_at = NOW() WHERE id = 1 AND active_provider = $3"
+        }
+        VoiceProvider::Daily => {
+            "UPDATE voice_config SET active_provider = $1, daily_cooldown_until = $2, updated_at = NOW() WHERE id = 1 AND active_provider = $3"
+        }
+    };
+
+    let res = sqlx::query(query)
+        .bind(next_provider.as_str())
+        .bind(cooldown_until)
+        .bind(failed_provider.as_str())
+        .execute(db)
+        .await?;
+
+    if res.rows_affected() == 0 {
+        let actual = get_active_voice_provider(db).await;
+        return Ok((actual, false));
+    }
+
+    tracing::warn!(
+        "Voice provider auto-rotated from {} to {}",
+        failed_provider.as_str(),
+        next_provider.as_str()
+    );
+    Ok((next_provider, true))
+}
+
+async fn issue_for_provider(
+    provider: VoiceProvider,
     config: &AppConfig,
     user_id: Uuid,
     display_name: &str,
     room_name: &str,
 ) -> AppResult<VoiceCredentials> {
-    let provider = get_active_voice_provider(db).await;
     match provider {
         VoiceProvider::LiveKit => {
             let token = generate_livekit_token(
@@ -131,6 +223,40 @@ pub async fn issue_voice_credentials(
             })
         }
     }
+}
+
+pub async fn issue_voice_credentials(
+    db: &PgPool,
+    config: &AppConfig,
+    user_id: Uuid,
+    display_name: &str,
+    room_name: &str,
+) -> AppResult<VoiceCredentials> {
+    let mut provider = get_active_voice_provider(db).await;
+    for attempt in 0..3 {
+        match issue_for_provider(provider, config, user_id, display_name, room_name).await {
+            Ok(creds) => return Ok(creds),
+            Err(err) => {
+                if attempt < 2 {
+                    tracing::warn!(
+                        "Voice credential issuance failed for {}: {:?}; attempting rotation",
+                        provider.as_str(),
+                        err
+                    );
+                    if let Ok((next_provider, switched)) = rotate_voice_provider(db, provider).await {
+                        if switched && next_provider != provider {
+                            provider = next_provider;
+                            continue;
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        }
+    }
+    Err(AppError::Internal(
+        "All voice providers failed to issue credentials".into(),
+    ))
 }
 
 // --- LiveKit JWT ---

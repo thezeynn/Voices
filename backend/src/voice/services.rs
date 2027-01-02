@@ -1,7 +1,10 @@
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
-use voices_shared::{JoinVoiceResponse, UpdateVoiceStateRequest, VoiceParticipantDto, WsEvent};
+use voices_shared::{
+    JoinVoiceResponse, ReportVoiceProviderFailureRequest, ReportVoiceProviderFailureResponse,
+    UpdateVoiceStateRequest, VoiceParticipantDto, WsEvent,
+};
 
 use crate::error::{AppError, AppResult};
 use crate::groups::repositories as group_repo;
@@ -327,4 +330,61 @@ pub async fn leave_dm_call(
         );
     }
     Ok(())
+}
+
+pub async fn report_provider_failure(
+    state: &AppState,
+    user_id: Uuid,
+    req: ReportVoiceProviderFailureRequest,
+) -> AppResult<ReportVoiceProviderFailureResponse> {
+    if let Some(channel_id) = req.channel_id {
+        ensure_voice_channel(&state.db, channel_id, user_id).await?;
+    } else if let Some(conversation_id) = req.conversation_id {
+        let _ = get_dm_peer_id(&state.db, conversation_id, user_id).await?;
+    }
+
+    let failed = providers::VoiceProvider::from_str_lossy(&req.failed_provider);
+    tracing::warn!(
+        "User {} reported voice provider failure for {} (channel={:?}, dm={:?}, reason={:?})",
+        user_id,
+        failed.as_str(),
+        req.channel_id,
+        req.conversation_id,
+        req.reason
+    );
+
+    let (active, switched) = providers::rotate_voice_provider(&state.db, failed).await?;
+    if switched {
+        let event = WsEvent::VoiceProviderChanged {
+            channel_id: req.channel_id,
+            conversation_id: req.conversation_id,
+            previous_provider: failed.as_str().to_string(),
+            active_provider: active.as_str().to_string(),
+        };
+
+        if let Some(channel_id) = req.channel_id {
+            let other_users: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT user_id FROM voice_sessions WHERE channel_id = $1 AND left_at IS NULL AND user_id <> $2",
+            )
+            .bind(channel_id)
+            .bind(user_id)
+            .fetch_all(&state.db)
+            .await?;
+
+            if !other_users.is_empty() {
+                state.ws_hub.send_to_users(&other_users, &event);
+            }
+        } else if let Some(conversation_id) = req.conversation_id {
+            let peer_id = get_dm_peer_id(&state.db, conversation_id, user_id).await?;
+            if peer_id != user_id {
+                state.ws_hub.send_to_user(peer_id, &event);
+            }
+        }
+    }
+
+    Ok(ReportVoiceProviderFailureResponse {
+        previous_provider: failed.as_str().to_string(),
+        active_provider: active.as_str().to_string(),
+        switched,
+    })
 }

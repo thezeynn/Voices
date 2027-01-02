@@ -358,6 +358,21 @@ pub struct UpdateVoiceStateRequest {
     pub is_speaking: Option<bool>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportVoiceProviderFailureRequest {
+    pub failed_provider: String,
+    pub channel_id: Option<Uuid>,
+    pub conversation_id: Option<Uuid>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportVoiceProviderFailureResponse {
+    pub previous_provider: String,
+    pub active_provider: String,
+    pub switched: bool,
+}
+
 // --- Screen Share ---
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScreenShareTokenResponse {

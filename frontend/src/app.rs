@@ -526,8 +526,39 @@ fn MainShell(store: AppStore) -> impl IntoView {
         }
     };
 
+    let status_menu_open = RwSignal::new(false);
+    let hover_live_preview = RwSignal::new(Option::<(Uuid, String, i32, i32)>::None);
+
+    Effect::new(move |_| {
+        let enabled = store.overlay_enabled.get();
+        let active = enabled && store.active_voice_channel.get().is_some();
+        let parts = if active {
+            store.voice_participants.get()
+        } else {
+            vec![]
+        };
+        let payload: Vec<serde_json::Value> = parts
+            .into_iter()
+            .filter(|p| p.is_speaking)
+            .map(|p| {
+                let avatar = p.user.avatar_url.map(|u| api::resolve_media_url(&u));
+                serde_json::json!({
+                    "id": p.user.id.to_string(),
+                    "display_name": p.user.display_name,
+                    "avatar_url": avatar,
+                    "is_speaking": p.is_speaking,
+                    "is_muted": p.is_muted,
+                    "is_deafened": p.is_deafened,
+                })
+            })
+            .collect();
+        if let Ok(json) = serde_json::to_string(&payload) {
+            voice_bridge::overlayUpdate(active, &json);
+        }
+    });
+
     view! {
-        <div class="app-shell">
+        <div class="app-shell" on:click=move |_| status_menu_open.set(false)>
             // LEFT SIDEBAR
             <aside class="left-sidebar">
                 <div class="sidebar-scroll">
@@ -750,9 +781,13 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                 <div class="voice-tree-users">
                                                                     {ch_parts.into_iter().map(|vp| {
                                                                         let vp_uid = vp.user.id;
+                                                                        let vp_user_click = vp.user.clone();
+                                                                        let vp_user_ctx = vp.user.clone();
+                                                                        let vp_user_gear = vp.user.clone();
                                                                         let init = vp.user.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
-                                                                        let av = vp.user.avatar_url.map(|u| api::resolve_media_url(&u));
-                                                                        let ring = if vp.is_speaking { "box-shadow: 0 0 0 2px var(--success);" } else { "" };
+                                                                        let av = vp.user.avatar_url.clone().map(|u| api::resolve_media_url(&u));
+                                                                        let in_this_voice = store.active_voice_channel.get() == Some(chid);
+                                                                        let ring = if in_this_voice && vp.is_speaking { "box-shadow: 0 0 0 2px var(--success);" } else { "" };
                                                                         let show_timer = !(is_connecting_here && Some(vp_uid) == me_id);
                                                                         let joined_ms = vp.joined_at.timestamp_millis() + api::voice_clock_offset_ms();
                                                                         let is_live = Memo::new(move |_| {
@@ -770,38 +805,83 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                                         view! {
                                                                             <div
                                                                                 class="voice-tree-user"
-                                                                                style=move || if is_live.get() { "cursor:pointer;" } else { "" }
-                                                                                title=move || if is_live.get() { "Yayını izlemek için tıkla" } else { "" }
+                                                                                title="Profili görüntüle (sağ tık: kullanıcı ayarları)"
                                                                                 on:click=move |_| {
-                                                                                    if !is_live.get_untracked() {
-                                                                                        return;
-                                                                                    }
-                                                                                    if let Some(detail) = store.group_cache.get_untracked().get(&gid).cloned() {
-                                                                                        store.active_group.set(Some(detail));
-                                                                                    }
-                                                                                    store.main_screen.set(MainScreen::VoiceChannel {
-                                                                                        group_id: gid,
-                                                                                        channel_id: chid,
-                                                                                    });
-                                                                                    if store.active_voice_channel.get_untracked() != Some(chid) {
-                                                                                        join_voice_channel(store, chid, None);
-                                                                                    }
-                                                                                    if Some(vp_uid) != me_id {
-                                                                                        watch_screen_share(store, Some(chid), None, vp_uid);
-                                                                                    }
+                                                                                    member_action_msg.set(None);
+                                                                                    selected_member.set(Some(vp_user_click.clone()));
+                                                                                }
+                                                                                on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                                                                    ev.prevent_default();
+                                                                                    ev.stop_propagation();
+                                                                                    ctx_menu.set(Some(ContextMenuTarget::Member {
+                                                                                        user: vp_user_ctx.clone(),
+                                                                                        x: ev.client_x(),
+                                                                                        y: ev.client_y(),
+                                                                                    }));
                                                                                 }
                                                                             >
+                                                                                <button
+                                                                                    type="button"
+                                                                                    class="voice-tree-user-gear"
+                                                                                    title="Kullanıcı Ses ve Ayarları"
+                                                                                    on:click=move |ev: web_sys::MouseEvent| {
+                                                                                        ev.stop_propagation();
+                                                                                        ctx_menu.set(Some(ContextMenuTarget::Member {
+                                                                                            user: vp_user_gear.clone(),
+                                                                                            x: ev.client_x(),
+                                                                                            y: ev.client_y(),
+                                                                                        }));
+                                                                                    }
+                                                                                >
+                                                                                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                                        <line x1="3" y1="4" x2="13" y2="4"/>
+                                                                                        <circle cx="6" cy="4" r="1.5" fill="currentColor"/>
+                                                                                        <line x1="3" y1="8" x2="13" y2="8"/>
+                                                                                        <circle cx="10.5" cy="8" r="1.5" fill="currentColor"/>
+                                                                                        <line x1="3" y1="12" x2="13" y2="12"/>
+                                                                                        <circle cx="5" cy="12" r="1.5" fill="currentColor"/>
+                                                                                    </svg>
+                                                                                </button>
                                                                                 <div class="voice-tree-user-avatar" style=ring>
                                                                                     {match av {
                                                                                         Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
                                                                                         None => view! { <span>{init}</span> }.into_any(),
                                                                                     }}
                                                                                 </div>
-                                                                                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0;">{vp.user.display_name}</span>
-                                                                                {move || is_live.get().then(|| view! {
-                                                                                    <span style="background:rgba(242,63,67,0.22); color:#ff6469; border:1px solid rgba(242,63,67,0.5); font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; letter-spacing:0.4px; flex-shrink:0;">
-                                                                                        "CANLI"
-                                                                                    </span>
+                                                                                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0;">{vp.user.display_name.clone()}</span>
+                                                                                {move || is_live.get().then(|| {
+                                                                                    let live_name = vp.user.display_name.clone();
+                                                                                    view! {
+                                                                                        <span
+                                                                                            style="background:rgba(242,63,67,0.22); color:#ff6469; border:1px solid rgba(242,63,67,0.5); font-size:8.5px; font-weight:700; padding:1px 4px; border-radius:4px; letter-spacing:0.3px; flex-shrink:0; cursor:pointer;"
+                                                                                            title="Yayını izlemek için tıkla"
+                                                                                            on:mouseenter=move |ev: web_sys::MouseEvent| {
+                                                                                                hover_live_preview.set(Some((vp_uid, live_name.clone(), ev.client_x(), ev.client_y())));
+                                                                                            }
+                                                                                            on:mouseleave=move |_| {
+                                                                                                hover_live_preview.set(None);
+                                                                                            }
+                                                                                            on:click=move |ev: web_sys::MouseEvent| {
+                                                                                                ev.stop_propagation();
+                                                                                                hover_live_preview.set(None);
+                                                                                                if let Some(detail) = store.group_cache.get_untracked().get(&gid).cloned() {
+                                                                                                    store.active_group.set(Some(detail));
+                                                                                                }
+                                                                                                store.main_screen.set(MainScreen::VoiceChannel {
+                                                                                                    group_id: gid,
+                                                                                                    channel_id: chid,
+                                                                                                });
+                                                                                                if store.active_voice_channel.get_untracked() != Some(chid) {
+                                                                                                    join_voice_channel(store, chid, None);
+                                                                                                }
+                                                                                                if Some(vp_uid) != me_id {
+                                                                                                    watch_screen_share(store, Some(chid), None, vp_uid);
+                                                                                                }
+                                                                                            }
+                                                                                        >
+                                                                                            "CANLI"
+                                                                                        </span>
+                                                                                    }
                                                                                 })}
                                                                                 {show_timer.then(|| view! {
                                                                                     <span class="voice-tree-timer">{move || format_voice_duration((now_ms.get() - joined_ms) / 1000)}</span>
@@ -1012,7 +1092,6 @@ fn MainShell(store: AppStore) -> impl IntoView {
                 })}
 
                 {
-                    let status_menu_open = RwSignal::new(false);
                     let my_status = Memo::new(move |_| {
                         store.current_user.get().map(|u| u.status).unwrap_or(voices_shared::PresenceStatus::Offline)
                     });
@@ -1372,6 +1451,15 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                 } else {
                                                     ""
                                                 };
+                                                let p_uid = p.user.id;
+                                                let p_live_name = p.user.display_name.clone();
+                                                let vc_id = store.active_voice_channel.get_untracked();
+                                                let me_id = store.current_user.get_untracked().map(|u| u.id);
+                                                let is_live = Memo::new(move |_| {
+                                                    let in_map = store.active_screen_sharers.get().iter().any(|s| s.user.id == p_uid);
+                                                    let self_live = Some(p_uid) == me_id && store.screen_sharing_active.get();
+                                                    in_map || self_live
+                                                });
                                                 let u_click = p.user.clone();
                                                 view! {
                                                     <div class="nav-item" style="padding:7px 8px; cursor:pointer;" on:click=move |_| {
@@ -1388,23 +1476,67 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                                             <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{p.user.display_name}</span>
                                                         </span>
                                                         <span style="display:flex; align-items:center; gap:6px; font-size:11px;">
+                                                            {move || is_live.get().then(|| {
+                                                                let live_name = p_live_name.clone();
+                                                                view! {
+                                                                    <span
+                                                                        style="background:rgba(242,63,67,0.22); color:#ff6469; border:1px solid rgba(242,63,67,0.5); font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; letter-spacing:0.4px; flex-shrink:0; cursor:pointer;"
+                                                                        title="Yayını izlemek için tıkla"
+                                                                        on:mouseenter=move |ev: web_sys::MouseEvent| {
+                                                                            hover_live_preview.set(Some((p_uid, live_name.clone(), ev.client_x(), ev.client_y())));
+                                                                        }
+                                                                        on:mouseleave=move |_| {
+                                                                            hover_live_preview.set(None);
+                                                                        }
+                                                                        on:click=move |ev: web_sys::MouseEvent| {
+                                                                            ev.stop_propagation();
+                                                                            hover_live_preview.set(None);
+                                                                            if let Some(chid) = vc_id {
+                                                                                let gid_opt = store.group_cache.get_untracked().into_iter().find_map(|(gid, d)| {
+                                                                                    if d.channels.iter().any(|c| c.id == chid) {
+                                                                                        Some((gid, d))
+                                                                                    } else {
+                                                                                        None
+                                                                                    }
+                                                                                });
+                                                                                if let Some((gid, detail)) = gid_opt {
+                                                                                    store.active_group.set(Some(detail));
+                                                                                    store.main_screen.set(MainScreen::VoiceChannel {
+                                                                                        group_id: gid,
+                                                                                        channel_id: chid,
+                                                                                    });
+                                                                                }
+                                                                                if Some(p_uid) != me_id {
+                                                                                    watch_screen_share(store, Some(chid), None, p_uid);
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    >
+                                                                        "CANLI"
+                                                                    </span>
+                                                                }
+                                                            })}
                                                             {p.is_speaking.then(|| view! { <span class="status-dot status-online" title="Konuşuyor"></span> })}
-                                                            <span style=if p.is_muted { "display:inline-flex; color:var(--danger);" } else { "display:inline-flex; color:var(--success);" } title=if p.is_muted { "Mikrofon Kapalı" } else { "Mikrofon Açık" }>
-                                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                                    <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
-                                                                    <path d="M3 8a5 5 0 0 0 10 0"/>
-                                                                    <path d="M8 13v2"/>
-                                                                    {p.is_muted.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                                                </svg>
-                                                            </span>
-                                                            <span style=if p.is_deafened { "display:inline-flex; color:var(--danger);" } else { "display:inline-flex; color:var(--success);" } title=if p.is_deafened { "Sağırlaştırılmış" } else { "Ses Açık" }>
-                                                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                                                                    <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
-                                                                    <rect x="2" y="9" width="2.5" height="4" rx="1"/>
-                                                                    <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
-                                                                    {p.is_deafened.then(|| view! { <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/> })}
-                                                                </svg>
-                                                            </span>
+                                                            {p.is_muted.then(|| view! {
+                                                                <span style="display:inline-flex; color:var(--danger);" title="Mikrofon Kapalı">
+                                                                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                        <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                                                        <path d="M3 8a5 5 0 0 0 10 0"/>
+                                                                        <path d="M8 13v2"/>
+                                                                        <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/>
+                                                                    </svg>
+                                                                </span>
+                                                            })}
+                                                            {p.is_deafened.then(|| view! {
+                                                                <span style="display:inline-flex; color:var(--danger);" title="Sağırlaştırılmış">
+                                                                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                                                                        <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                                                        <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                                                        <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                                                        <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/>
+                                                                    </svg>
+                                                                </span>
+                                                            })}
                                                         </span>
                                                     </div>
                                                 }
@@ -1646,6 +1778,53 @@ fn MainShell(store: AppStore) -> impl IntoView {
                 }.into_any()
             }}
 
+            // LIVE STREAM HOVER PREVIEW POPOVER
+            {move || hover_live_preview.get().map(|(uid, display_name, x, y)| {
+                let me_id = store.current_user.get_untracked().map(|u| u.id);
+                let is_self = Some(uid) == me_id && store.screen_sharing_active.get_untracked();
+                let (vw, vh) = web_sys::window()
+                    .map(|w| {
+                        let iw = w.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1280.0) as i32;
+                        let ih = w.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(820.0) as i32;
+                        (iw, ih)
+                    })
+                    .unwrap_or((1280, 820));
+                let left = (x + 14).min((vw - 260).max(8)).max(8);
+                let top = (y - 20).min((vh - 190).max(8)).max(8);
+                let has_stream_preview = RwSignal::new(false);
+                let uid_str = uid.to_string();
+                spawn_local(async move {
+                    gloo_timers::future::TimeoutFuture::new(20).await;
+                    let ok = voice_bridge::screenPlayHoverPreview(&uid_str, is_self, "voices-live-hover-preview");
+                    let _ = has_stream_preview.try_set(ok);
+                });
+                view! {
+                    <div
+                        style=format!(
+                            "position:fixed; left:{}px; top:{}px; width:246px; background:var(--bg-elevated, #151821); border:1px solid var(--border-strong, rgba(255,255,255,0.14)); border-radius:10px; padding:8px; box-shadow:0 12px 32px rgba(0,0,0,0.55); z-index:2000; pointer-events:none;",
+                            left, top
+                        )
+                    >
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:6px;">
+                            <span style="font-size:12px; font-weight:600; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                {display_name}
+                            </span>
+                            <span style="background:rgba(242,63,67,0.22); color:#ff6469; border:1px solid rgba(242,63,67,0.5); font-size:9px; font-weight:700; padding:1px 5px; border-radius:4px; letter-spacing:0.4px; flex-shrink:0;">
+                                "CANLI"
+                            </span>
+                        </div>
+                        <div style="position:relative; width:100%; aspect-ratio:16/9; background:#0b0d12; border-radius:6px; overflow:hidden; border:1px solid var(--border);">
+                            <div id="voices-live-hover-preview" style="width:100%; height:100%;"></div>
+                            {move || (!has_stream_preview.get()).then(|| view! {
+                                <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:8px; text-align:center; font-size:11px; color:var(--text-secondary);">
+                                    "Yayını izlemek için tıkla"
+                                </div>
+                            })}
+                        </div>
+                    </div>
+                }
+            })}
+
             // RIGHT-CLICK CONTEXT MENU
             {move || ctx_menu.get().map(|target| {
                 let (x, y) = match &target {
@@ -1660,8 +1839,8 @@ fn MainShell(store: AppStore) -> impl IntoView {
                         (iw, ih)
                     })
                     .unwrap_or((1280, 820));
-                let left = x.min((vw - 196).max(8)).max(8);
-                let top = y.min((vh - 120).max(8)).max(8);
+                let left = x.min((vw - 240).max(8)).max(8);
+                let top = y.min((vh - 220).max(8)).max(8);
                 view! {
                     <div class="context-menu-backdrop" on:click=move |_| ctx_menu.set(None) on:contextmenu=move |ev: web_sys::MouseEvent| { ev.prevent_default(); ctx_menu.set(None); }>
                         <div
@@ -1703,20 +1882,80 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                 }.into_any(),
                                 ContextMenuTarget::Member { user, .. } => {
                                     let uid = user.id;
+                                    let uid_str = uid.to_string();
+                                    let uid_mute = uid_str.clone();
                                     let poke_name = user.display_name.clone();
+                                    let header_name = user.display_name.clone();
+                                    let header_username = user.username.clone();
                                     let is_me = store.current_user.get_untracked().map(|me| me.id == uid).unwrap_or(false);
                                     let u_profile = user.clone();
+                                    let initial_vol = (voice_bridge::getUserVolume(&uid_str) * 100.0).round() as i32;
+                                    let vol_pct = RwSignal::new(initial_vol);
+                                    let last_nonzero_vol = RwSignal::new(if initial_vol > 0 { initial_vol } else { 100 });
                                     view! {
                                         <>
+                                            <div style="padding:6px 10px 8px; border-bottom:1px solid var(--border); margin-bottom:4px;">
+                                                <div style="font-size:12.5px; font-weight:600; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                                    {header_name}
+                                                </div>
+                                                <div style="font-size:11px; color:var(--text-muted);">
+                                                    {format!("@{}", header_username)}
+                                                </div>
+                                            </div>
                                             {(!is_me).then(|| view! {
+                                                <>
+                                                    <div style="padding:6px 10px 8px; display:flex; flex-direction:column; gap:5px;">
+                                                        <div style="display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--text-secondary);">
+                                                            <span>"Kullanıcı Ses Seviyesi"</span>
+                                                            <span style="font-weight:600; color:var(--text-primary);">{move || format!("{}%", vol_pct.get())}</span>
+                                                        </div>
+                                                        <input
+                                                            type="range"
+                                                            min="0"
+                                                            max="200"
+                                                            step="5"
+                                                            prop:value=move || vol_pct.get().to_string()
+                                                            style="width:185px; accent-color:var(--accent); cursor:pointer;"
+                                                            on:input=move |ev| {
+                                                                if let Ok(v) = event_target_value(&ev).parse::<i32>() {
+                                                                    let clamped = v.clamp(0, 200);
+                                                                    if clamped > 0 {
+                                                                        last_nonzero_vol.set(clamped);
+                                                                    }
+                                                                    vol_pct.set(clamped);
+                                                                    voice_bridge::setUserVolume(&uid_str, (clamped as f64) / 100.0);
+                                                                }
+                                                            }
+                                                        />
+                                                    </div>
+                                                    <button class="context-menu-item" on:click=move |_| {
+                                                        let cur = vol_pct.get_untracked();
+                                                        let next = if cur > 0 {
+                                                            last_nonzero_vol.set(cur);
+                                                            0
+                                                        } else {
+                                                            last_nonzero_vol.get_untracked().max(25)
+                                                        };
+                                                        vol_pct.set(next);
+                                                        voice_bridge::setUserVolume(&uid_mute, (next as f64) / 100.0);
+                                                    }>
+                                                        {move || if vol_pct.get() == 0 { "Yerel Sesi Aç" } else { "Yerel Olarak Sustur" }}
+                                                    </button>
+                                                    <button class="context-menu-item" on:click=move |_| {
+                                                        ctx_menu.set(None);
+                                                        ws::send_ws_event(voices_shared::WsEvent::UserPoke {
+                                                            target_user_id: uid,
+                                                            message: None,
+                                                        });
+                                                        store.show_toast(false, format!("{} dürtüldü!", poke_name));
+                                                    }>"Dürt (Poke)"</button>
+                                                </>
+                                            })}
+                                            {is_me.then(|| view! {
                                                 <button class="context-menu-item" on:click=move |_| {
                                                     ctx_menu.set(None);
-                                                    ws::send_ws_event(voices_shared::WsEvent::UserPoke {
-                                                        target_user_id: uid,
-                                                        message: None,
-                                                    });
-                                                    store.show_toast(false, format!("{} dürtüldü!", poke_name));
-                                                }>"Dürt (Poke)"</button>
+                                                    store.main_screen.set(MainScreen::Profile);
+                                                }>"Profili Düzenle"</button>
                                             })}
                                             <button class="context-menu-item" on:click=move |_| {
                                                 ctx_menu.set(None);
@@ -1843,6 +2082,7 @@ fn MainShell(store: AppStore) -> impl IntoView {
                 }
                 let selected_mode = RwSignal::new("desktop".to_string());
                 let selected_source = RwSignal::new(Option::<String>::None);
+                let share_audio = RwSignal::new(true);
                 let sources = RwSignal::new(Vec::<CaptureSrc>::new());
                 let loading_sources = RwSignal::new(true);
 
@@ -1965,23 +2205,60 @@ fn MainShell(store: AppStore) -> impl IntoView {
                                 }}
                             </div>
 
-                            <div style="display:flex; justify-content:flex-end; gap:8px;">
-                                <button type="button" class="btn btn-surface" on:click=move |_| store.screen_share_modal.set(None)>
-                                    "İptal"
-                                </button>
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding-top:4px;">
                                 <button
                                     type="button"
-                                    class="btn btn-primary"
-                                    disabled=move || selected_source.get().is_none()
-                                    on:click=move |_| {
-                                        let Some(src_id) = selected_source.get_untracked() else { return };
-                                        let mode = selected_mode.get_untracked();
-                                        store.screen_share_modal.set(None);
-                                        start_native_screen_share(store, ch_id, conv_id, src_id, mode);
+                                    on:click=move |_| share_audio.update(|v| *v = !*v)
+                                    style=move || {
+                                        if share_audio.get() {
+                                            "display:inline-flex; align-items:center; gap:9px; padding:7px 11px; border-radius:8px; background:var(--accent-soft); border:1px solid rgba(34,255,102,0.35); color:var(--text-primary); cursor:pointer; font-size:12px; font-weight:500; transition:all 0.15s ease;"
+                                        } else {
+                                            "display:inline-flex; align-items:center; gap:9px; padding:7px 11px; border-radius:8px; background:var(--bg-surface); border:1px solid var(--border); color:var(--text-secondary); cursor:pointer; font-size:12px; font-weight:500; transition:all 0.15s ease;"
+                                        }
                                     }
                                 >
-                                    "Yayını Başlat"
+                                    <span style=move || {
+                                        if share_audio.get() {
+                                            "width:28px; height:16px; border-radius:999px; background:var(--accent); position:relative; display:inline-block; flex-shrink:0; transition:background 0.15s ease;"
+                                        } else {
+                                            "width:28px; height:16px; border-radius:999px; background:rgba(255,255,255,0.16); position:relative; display:inline-block; flex-shrink:0; transition:background 0.15s ease;"
+                                        }
+                                    }>
+                                        <span style=move || {
+                                            if share_audio.get() {
+                                                "position:absolute; top:2px; left:14px; width:12px; height:12px; border-radius:50%; background:#08100a; transition:left 0.15s ease;"
+                                            } else {
+                                                "position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:#fff; transition:left 0.15s ease;"
+                                            }
+                                        }></span>
+                                    </span>
+                                    <span>
+                                        {move || if selected_mode.get() == "game" {
+                                            "Uygulama sesini paylaş"
+                                        } else {
+                                            "Sistem sesini paylaş"
+                                        }}
+                                    </span>
                                 </button>
+                                <div style="display:flex; gap:8px;">
+                                    <button type="button" class="btn btn-surface" on:click=move |_| store.screen_share_modal.set(None)>
+                                        "İptal"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn btn-primary"
+                                        disabled=move || selected_source.get().is_none()
+                                        on:click=move |_| {
+                                            let Some(src_id) = selected_source.get_untracked() else { return };
+                                            let mode = selected_mode.get_untracked();
+                                            let audio = share_audio.get_untracked();
+                                            store.screen_share_modal.set(None);
+                                            start_native_screen_share(store, ch_id, conv_id, src_id, mode, audio);
+                                        }
+                                    >
+                                        "Yayını Başlat"
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -2065,6 +2342,112 @@ fn DashboardView(store: AppStore) -> impl IntoView {
                     <button class="btn btn-surface" on:click=move |_| store.main_screen.set(MainScreen::FriendsAll)>"Arkadaşları Gör"</button>
                 </div>
             </div>
+        </div>
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+struct OverlayParticipantItem {
+    id: String,
+    display_name: String,
+    avatar_url: Option<String>,
+    is_speaking: bool,
+    is_muted: bool,
+    is_deafened: bool,
+}
+
+#[component]
+pub fn VoiceOverlayApp() -> impl IntoView {
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        if let Some(root) = doc.document_element() {
+            let _ = root.set_attribute("style", "background: transparent !important; overflow: hidden;");
+        }
+        if let Some(body) = doc.body() {
+            let _ = body.set_attribute("style", "background: transparent !important; margin: 0; padding: 0; overflow: hidden; user-select: none;");
+        }
+    }
+
+    let participants = RwSignal::new(Vec::<OverlayParticipantItem>::new());
+
+    use wasm_bindgen::JsCast;
+    let cb = wasm_bindgen::closure::Closure::<dyn FnMut(String)>::new(move |json_str: String| {
+        if let Ok(list) = serde_json::from_str::<Vec<OverlayParticipantItem>>(&json_str) {
+            participants.set(list);
+        }
+    });
+    voice_bridge::overlayListen(cb.as_ref().unchecked_ref());
+    cb.forget();
+
+    spawn_local(async move {
+        if let Ok(val) = voice_bridge::overlayGetInitial().await {
+            if let Some(json_str) = val.as_string() {
+                if let Ok(list) = serde_json::from_str::<Vec<OverlayParticipantItem>>(&json_str) {
+                    participants.set(list);
+                }
+            }
+        }
+    });
+
+    view! {
+        <div style="display:flex; flex-direction:column; gap:6px; padding:4px; pointer-events:none; background:transparent;">
+            <For
+                each=move || participants.get()
+                key=|p| p.id.clone()
+                children=move |p| {
+                    let initial = p.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                    let avatar_border = if p.is_speaking {
+                        "border: 2px solid #22ff66; box-shadow: 0 0 10px rgba(34,255,102,0.55);"
+                    } else {
+                        "border: 2px solid rgba(255,255,255,0.18);"
+                    };
+                    let pill_bg = if p.is_speaking {
+                        "background: rgba(12, 16, 20, 0.88); color: #ffffff; border: 1px solid rgba(34,255,102,0.35);"
+                    } else {
+                        "background: rgba(12, 16, 20, 0.72); color: rgba(255,255,255,0.82); border: 1px solid rgba(255,255,255,0.08);"
+                    };
+                    view! {
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <div style=format!(
+                                "width:30px; height:30px; border-radius:50%; overflow:hidden; background:#19202a; display:grid; place-items:center; font-size:12px; font-weight:700; color:#fff; flex-shrink:0; transition:all 0.12s ease; {}",
+                                avatar_border
+                            )>
+                                {match p.avatar_url {
+                                    Some(src) => view! { <img src=src alt="Avatar" style="width:100%; height:100%; object-fit:cover; display:block;" /> }.into_any(),
+                                    None => view! { <span>{initial}</span> }.into_any(),
+                                }}
+                            </div>
+                            <div style=format!(
+                                "display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:999px; font-size:12.5px; font-weight:600; max-width:190px; backdrop-filter:blur(6px); transition:all 0.12s ease; {}",
+                                pill_bg
+                            )>
+                                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                    {p.display_name}
+                                </span>
+                                {p.is_muted.then(|| view! {
+                                    <span style="display:inline-flex; color:#ff5c63; flex-shrink:0;">
+                                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+                                            <rect x="5.5" y="2" width="5" height="8" rx="2.5"/>
+                                            <path d="M3 8a5 5 0 0 0 10 0"/>
+                                            <path d="M8 13v2"/>
+                                            <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/>
+                                        </svg>
+                                    </span>
+                                })}
+                                {p.is_deafened.then(|| view! {
+                                    <span style="display:inline-flex; color:#ff5c63; flex-shrink:0;">
+                                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7">
+                                            <path d="M3 9V8a5 5 0 0 1 10 0v1"/>
+                                            <rect x="2" y="9" width="2.5" height="4" rx="1"/>
+                                            <rect x="11.5" y="9" width="2.5" height="4" rx="1"/>
+                                            <line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.8"/>
+                                        </svg>
+                                    </span>
+                                })}
+                            </div>
+                        </div>
+                    }
+                }
+            />
         </div>
     }
 }

@@ -44,6 +44,18 @@ pub enum WsEvent {
         channel_id: Option<Uuid>,
         conversation_id: Option<Uuid>,
     },
+    #[serde(rename = "screenshare.watch")]
+    ScreenShareWatch {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+        target_user_id: Uuid,
+    },
+    #[serde(rename = "screenshare.unwatch")]
+    ScreenShareUnwatch {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+        target_user_id: Uuid,
+    },
 
     // Server -> Client: Messaging
     #[serde(rename = "message.created")]
@@ -148,6 +160,13 @@ pub enum WsEvent {
         conversation_id: Uuid,
         user_id: Uuid,
     },
+    #[serde(rename = "voice.provider_changed")]
+    VoiceProviderChanged {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+        previous_provider: String,
+        active_provider: String,
+    },
 
     // Server -> Client: Social / Poke
     #[serde(rename = "user.poked")]
@@ -169,5 +188,12 @@ pub enum WsEvent {
         channel_id: Option<Uuid>,
         conversation_id: Option<Uuid>,
         user_id: Uuid,
+    },
+    #[serde(rename = "screenshare.viewers")]
+    ScreenShareViewers {
+        channel_id: Option<Uuid>,
+        conversation_id: Option<Uuid>,
+        target_user_id: Uuid,
+        viewers: Vec<UserSummary>,
     },
 }

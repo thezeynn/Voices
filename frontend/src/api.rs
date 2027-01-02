@@ -781,6 +781,12 @@ pub async fn leave_dm_call(conversation_id: Uuid) -> Result<(), String> {
     post_empty_res(&format!("/voice/dm/{conversation_id}/leave")).await
 }
 
+pub async fn report_voice_provider_failure(
+    req: voices_shared::ReportVoiceProviderFailureRequest,
+) -> Result<voices_shared::ReportVoiceProviderFailureResponse, String> {
+    post_json("/voice/provider-failed", &req).await
+}
+
 // --- Screen Share (Separate Agora Account) ---
 pub async fn get_channel_screen_token(
     channel_id: Uuid,

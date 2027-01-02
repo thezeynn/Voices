@@ -391,6 +391,18 @@ pub fn SettingsView(store: AppStore) -> impl IntoView {
                                 },
                             )}
                         </label>
+                        <label class="list-row" style="margin-bottom:14px;">
+                            <span>"Oyun İçi Ses Katmanı (Sol üst köşede konuşanları göster)"</span>
+                            {animated_toggle(
+                                move || store.overlay_enabled.get(),
+                                move |checked| {
+                                    store.overlay_enabled.set(checked);
+                                    if let Some(ls) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+                                        let _ = ls.set_item("voices_overlay_enabled", if checked { "true" } else { "false" });
+                                    }
+                                },
+                            )}
+                        </label>
                         {move || store.settings.get().is_some().then(|| view! {
                         <div class="form-field">
                             <label class="form-label">"Tema"</label>

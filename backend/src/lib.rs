@@ -45,6 +45,8 @@ pub struct AppState {
     pub dm_calls: Arc<DashMap<Uuid, Uuid>>,
     /// scope_id (channel_id or conversation_id) -> active screen sharers (user_id, mode)
     pub screen_sharers: Arc<DashMap<Uuid, Vec<(Uuid, String)>>>,
+    /// Active screen-share viewers keyed by `(scope_id, sharer_user_id) -> Vec<viewer_user_id>`.
+    pub screen_viewers: Arc<DashMap<(Uuid, Uuid), Vec<Uuid>>>,
 }
 
 impl AppState {
@@ -58,6 +60,7 @@ impl AppState {
             oauth_states: Arc::new(DashMap::new()),
             dm_calls: Arc::new(DashMap::new()),
             screen_sharers: Arc::new(DashMap::new()),
+            screen_viewers: Arc::new(DashMap::new()),
         }
     }
 }

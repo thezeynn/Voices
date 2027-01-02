@@ -534,32 +534,112 @@ pub fn connect_dm_livekit(store: AppStore, res: voices_shared::JoinVoiceResponse
     });
     voice_bridge::setPttListener(prefs.ptt_enabled, &prefs.ptt_key, ptt_cb.as_ref().unchecked_ref());
     ptt_cb.forget();
+    let conversation_id = res.channel_id;
     spawn_local(async move {
         let cb = Closure::<dyn FnMut(bool)>::new(move |_speaking: bool| {});
         let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
         cb.forget();
-        match voice_bridge::join(
-            &res.provider,
-            &res.app_id,
-            &res.user_id,
-            &res.livekit_room,
-            &res.livekit_url,
-            &res.token,
-            &res.stun_url,
-            &res.turn_url,
-            &res.turn_username,
-            &res.turn_password,
-            &cb_fn,
-        )
-        .await
-        {
-            Ok(_) => store.voice_status.set("Aramada".into()),
-            Err(e) => {
-                store.voice_status.set("Bağlantı Hatası".into());
-                store.show_toast(true, format!("Sesli arama bağlantısı kurulamadı: {:?}", e));
+
+        let d_cb = Closure::<dyn FnMut(String, String)>::new(move |provider: String, reason: String| {
+            if store.active_dm_call.get_untracked() == Some(conversation_id) {
+                spawn_local(async move {
+                    let _ = api::report_voice_provider_failure(
+                        voices_shared::ReportVoiceProviderFailureRequest {
+                            failed_provider: provider,
+                            channel_id: None,
+                            conversation_id: Some(conversation_id),
+                            reason: Some(reason),
+                        },
+                    )
+                    .await;
+                    if store.active_dm_call.get_untracked() == Some(conversation_id) {
+                        store.show_toast(false, "Ses sağlayıcısı otomatik değiştirildi, yeniden bağlanılıyor...");
+                        if let Ok(next_res) = api::join_dm_call(conversation_id).await {
+                            if store.active_dm_call.get_untracked() == Some(conversation_id) {
+                                connect_dm_livekit(store, next_res);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        voice_bridge::setDisconnectListener(d_cb.as_ref().unchecked_ref());
+        d_cb.forget();
+
+        let mut current = res;
+        for attempt in 0..3 {
+            if store.active_dm_call.get_untracked() != Some(conversation_id) {
+                return;
+            }
+            match voice_bridge::join(
+                &current.provider,
+                &current.app_id,
+                &current.user_id,
+                &current.livekit_room,
+                &current.livekit_url,
+                &current.token,
+                &current.stun_url,
+                &current.turn_url,
+                &current.turn_username,
+                &current.turn_password,
+                &cb_fn,
+            )
+            .await
+            {
+                Ok(_) => {
+                    store.voice_status.set("Aramada".into());
+                    return;
+                }
+                Err(e) => {
+                    if attempt < 2 {
+                        store.voice_status.set("Sağlayıcı değiştiriliyor...".into());
+                        let _ = api::report_voice_provider_failure(
+                            voices_shared::ReportVoiceProviderFailureRequest {
+                                failed_provider: current.provider.clone(),
+                                channel_id: None,
+                                conversation_id: Some(conversation_id),
+                                reason: Some(format!("{:?}", e)),
+                            },
+                        )
+                        .await;
+                        if let Ok(next_res) = api::join_dm_call(conversation_id).await {
+                            current = next_res;
+                            continue;
+                        }
+                    }
+                    store.voice_status.set("Bağlantı Hatası".into());
+                    store.show_toast(true, format!("Sesli arama bağlantısı kurulamadı: {:?}", e));
+                    return;
+                }
             }
         }
     });
+}
+
+pub fn migrate_active_voice(
+    store: AppStore,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+) {
+    if let Some(cid) = channel_id {
+        if store.active_voice_channel.get_untracked() == Some(cid) {
+            store.show_toast(false, "Ses sağlayıcısı otomatik değiştirildi, yeniden bağlanılıyor...");
+            reconnect_voice_channel(store, cid);
+        }
+        return;
+    }
+    if let Some(conv_id) = conversation_id {
+        if store.active_dm_call.get_untracked() == Some(conv_id) {
+            store.show_toast(false, "Ses sağlayıcısı otomatik değiştirildi, yeniden bağlanılıyor...");
+            spawn_local(async move {
+                if let Ok(res) = api::join_dm_call(conv_id).await {
+                    if store.active_dm_call.get_untracked() == Some(conv_id) {
+                        connect_dm_livekit(store, res);
+                    }
+                }
+            });
+        }
+    }
 }
 
 pub fn leave_dm_call(store: AppStore, conversation_id: Uuid) {
@@ -581,9 +661,18 @@ pub fn cleanup_screen_share(
     conversation_id: Option<Uuid>,
 ) {
     let was_sharing = store.screen_sharing_active.get_untracked();
+    let prev_watching = store.watching_screen_user.get_untracked();
     store.screen_sharing_active.set(false);
     store.active_screen_sharers.set(vec![]);
     store.watching_screen_user.set(None);
+    store.screen_viewers.set(std::collections::HashMap::new());
+    if let Some(target_user_id) = prev_watching {
+        crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareUnwatch {
+            channel_id,
+            conversation_id,
+            target_user_id,
+        });
+    }
     if was_sharing {
         crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStop {
             channel_id,
@@ -601,6 +690,7 @@ pub fn start_native_screen_share(
     conversation_id: Option<Uuid>,
     source_id: String,
     mode: String,
+    share_audio: bool,
 ) {
     let mode_for_ws = mode.clone();
     spawn_local(async move {
@@ -644,6 +734,7 @@ pub fn start_native_screen_share(
             &creds.token,
             &source_id,
             &mode,
+            share_audio,
             &remote_fn,
             &stopped_fn,
         )
@@ -651,13 +742,13 @@ pub fn start_native_screen_share(
         {
             Ok(_) => {
                 store.screen_share_mode.set(mode);
+                store.screen_share_audio.set(share_audio);
                 store.screen_sharing_active.set(true);
                 crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareStart {
                     channel_id,
                     conversation_id,
                     mode: mode_for_ws,
                 });
-                store.show_toast(false, "Ekran paylaşımı başladı (720p · 30 FPS · Sadece Görüntü)");
             }
             Err(e) => {
                 store.screen_sharing_active.set(false);
@@ -727,7 +818,6 @@ pub fn start_screen_share(
                     conversation_id,
                     mode: mode_for_ws,
                 });
-                store.show_toast(false, "Ekran paylaşımı başladı (720p · 30 FPS · Sadece Görüntü)");
             }
             Err(e) => {
                 store.screen_sharing_active.set(false);
@@ -752,13 +842,43 @@ pub fn stop_screen_share(
     });
 }
 
+pub fn stop_watching_screen_share(
+    store: AppStore,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+) {
+    if let Some(target_user_id) = store.watching_screen_user.get_untracked() {
+        store.watching_screen_user.set(None);
+        crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareUnwatch {
+            channel_id,
+            conversation_id,
+            target_user_id,
+        });
+        voice_bridge::screenStopWatching();
+    }
+}
+
 pub fn watch_screen_share(
     store: AppStore,
     channel_id: Option<Uuid>,
     conversation_id: Option<Uuid>,
     target_user_id: Uuid,
 ) {
+    if let Some(prev_uid) = store.watching_screen_user.get_untracked() {
+        if prev_uid != target_user_id {
+            crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareUnwatch {
+                channel_id,
+                conversation_id,
+                target_user_id: prev_uid,
+            });
+        }
+    }
     store.watching_screen_user.set(Some(target_user_id));
+    crate::ws::send_ws_event(voices_shared::WsEvent::ScreenShareWatch {
+        channel_id,
+        conversation_id,
+        target_user_id,
+    });
     spawn_local(async move {
         let token_res = if let Some(cid) = channel_id {
             api::get_channel_screen_token(cid).await
@@ -782,11 +902,13 @@ pub fn watch_screen_share(
         let remote_fn = remote_cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
         remote_cb.forget();
 
+        let target_uid_str = target_user_id.to_string();
         if let Err(e) = voice_bridge::screenConnectViewer(
             &creds.app_id,
             &creds.channel_name,
             &creds.user_id,
             &creds.token,
+            &target_uid_str,
             &remote_fn,
         )
         .await
@@ -848,148 +970,214 @@ pub fn join_voice_channel(
         }
         store.voice_participants.set(initial_parts);
     }
-    spawn_local(async move {
-        match api::join_voice(channel_id).await {
-            Ok(res) => {
-                if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
-                    || store.active_voice_channel.get_untracked() != Some(channel_id)
-                {
-                    let _ = futures_util::join!(voice_bridge::leave(), api::leave_voice(channel_id));
-                    return;
-                }
-                if let Some(me) = store.current_user.get_untracked() {
-                    if let Some(me_vp) = res.participants.iter().find(|p| p.user.id == me.id) {
-                        api::calibrate_voice_clock(me_vp.joined_at);
-                    }
-                }
-                store.voice_participants.set(res.participants);
+    spawn_voice_channel_connect(store, channel_id, my_gen, error_signal);
+}
 
-                let cb = Closure::<dyn FnMut(bool)>::new(move |speaking: bool| {
+pub fn reconnect_voice_channel(store: AppStore, channel_id: Uuid) {
+    if store.active_voice_channel.get_untracked() != Some(channel_id) {
+        return;
+    }
+    let my_gen = VOICE_JOIN_GEN.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    });
+    store.voice_status.set("Yeniden bağlanıyor...".into());
+    spawn_voice_channel_connect(store, channel_id, my_gen, None);
+}
+
+fn spawn_voice_channel_connect(
+    store: AppStore,
+    channel_id: Uuid,
+    my_gen: u64,
+    error_signal: Option<RwSignal<Option<String>>>,
+) {
+    spawn_local(async move {
+        for attempt in 0..3 {
+            match api::join_voice(channel_id).await {
+                Ok(res) => {
+                    if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
+                        || store.active_voice_channel.get_untracked() != Some(channel_id)
+                    {
+                        let _ = futures_util::join!(voice_bridge::leave(), api::leave_voice(channel_id));
+                        return;
+                    }
                     if let Some(me) = store.current_user.get_untracked() {
-                        store.voice_participants.update(|list| {
-                            if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                                p.is_speaking = speaking;
-                            }
-                        });
-                        store.voice_channel_participants.update(|map| {
-                            if let Some(list) = map.get_mut(&channel_id) {
+                        if let Some(me_vp) = res.participants.iter().find(|p| p.user.id == me.id) {
+                            api::calibrate_voice_clock(me_vp.joined_at);
+                        }
+                    }
+                    store.voice_participants.set(res.participants);
+
+                    let cb = Closure::<dyn FnMut(bool)>::new(move |speaking: bool| {
+                        if let Some(me) = store.current_user.get_untracked() {
+                            store.voice_participants.update(|list| {
                                 if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
                                     p.is_speaking = speaking;
                                 }
-                            }
+                            });
+                            store.voice_channel_participants.update(|map| {
+                                if let Some(list) = map.get_mut(&channel_id) {
+                                    if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                        p.is_speaking = speaking;
+                                    }
+                                }
+                            });
+                        }
+                        crate::ws::send_ws_event(voices_shared::WsEvent::VoiceSpeakingUpdate {
+                            channel_id,
+                            is_speaking: speaking,
                         });
-                    }
-                    crate::ws::send_ws_event(voices_shared::WsEvent::VoiceSpeakingUpdate {
-                        channel_id,
-                        is_speaking: speaking,
                     });
-                });
-                let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
-                cb.forget();
+                    let cb_fn = cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+                    cb.forget();
 
-                let q_cb = Closure::<dyn FnMut(String)>::new(move |label: String| {
-                    if VOICE_JOIN_GEN.with(|g| g.get()) == my_gen
-                        && store.active_voice_channel.get_untracked() == Some(channel_id)
+                    let q_cb = Closure::<dyn FnMut(String)>::new(move |label: String| {
+                        if VOICE_JOIN_GEN.with(|g| g.get()) == my_gen
+                            && store.active_voice_channel.get_untracked() == Some(channel_id)
+                        {
+                            store.voice_status.set(format!("Bağlandı · {label}"));
+                        }
+                    });
+                    voice_bridge::setConnectionQualityListener(q_cb.as_ref().unchecked_ref());
+                    q_cb.forget();
+
+                    let d_cb = Closure::<dyn FnMut(String, String)>::new(move |provider: String, reason: String| {
+                        if VOICE_JOIN_GEN.with(|g| g.get()) == my_gen
+                            && store.active_voice_channel.get_untracked() == Some(channel_id)
+                        {
+                            spawn_local(async move {
+                                let _ = api::report_voice_provider_failure(
+                                    voices_shared::ReportVoiceProviderFailureRequest {
+                                        failed_provider: provider,
+                                        channel_id: Some(channel_id),
+                                        conversation_id: None,
+                                        reason: Some(reason),
+                                    },
+                                )
+                                .await;
+                                if VOICE_JOIN_GEN.with(|g| g.get()) == my_gen
+                                    && store.active_voice_channel.get_untracked() == Some(channel_id)
+                                {
+                                    store.show_toast(false, "Ses sağlayıcısı otomatik değiştirildi, yeniden bağlanılıyor...");
+                                    reconnect_voice_channel(store, channel_id);
+                                }
+                            });
+                        }
+                    });
+                    voice_bridge::setDisconnectListener(d_cb.as_ref().unchecked_ref());
+                    d_cb.forget();
+
+                    let join_res = voice_bridge::join(
+                        &res.provider,
+                        &res.app_id,
+                        &res.user_id,
+                        &res.livekit_room,
+                        &res.livekit_url,
+                        &res.token,
+                        &res.stun_url,
+                        &res.turn_url,
+                        &res.turn_username,
+                        &res.turn_password,
+                        &cb_fn,
+                    )
+                    .await;
+
+                    if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
+                        || store.active_voice_channel.get_untracked() != Some(channel_id)
                     {
-                        store.voice_status.set(format!("Bağlandı · {label}"));
+                        let _ = voice_bridge::leave().await;
+                        let _ = api::leave_voice(channel_id).await;
+                        return;
                     }
-                });
-                voice_bridge::setConnectionQualityListener(q_cb.as_ref().unchecked_ref());
-                q_cb.forget();
 
-                let join_res = voice_bridge::join(
-                    &res.provider,
-                    &res.app_id,
-                    &res.user_id,
-                    &res.livekit_room,
-                    &res.livekit_url,
-                    &res.token,
-                    &res.stun_url,
-                    &res.turn_url,
-                    &res.turn_username,
-                    &res.turn_password,
-                    &cb_fn,
-                )
-                .await;
-
-                if VOICE_JOIN_GEN.with(|g| g.get()) != my_gen
-                    || store.active_voice_channel.get_untracked() != Some(channel_id)
-                {
-                    let _ = voice_bridge::leave().await;
-                    let _ = api::leave_voice(channel_id).await;
-                    return;
-                }
-
-                match join_res {
-                    Ok(_) => {
-                        store.voice_status.set("Bağlandı".into());
-                        spawn_local(async move {
-                            if let Ok(sharers) = api::list_channel_screen_sharers(channel_id).await {
-                                if store.active_voice_channel.get_untracked() == Some(channel_id) {
-                                    store.active_screen_sharers.set(sharers.clone());
-                                    store.channel_screen_sharers.update(|map| {
-                                        if sharers.is_empty() {
-                                            map.remove(&channel_id);
-                                        } else {
-                                            map.insert(channel_id, sharers);
+                    match join_res {
+                        Ok(_) => {
+                            store.voice_status.set("Bağlandı".into());
+                            spawn_local(async move {
+                                if let Ok(sharers) = api::list_channel_screen_sharers(channel_id).await {
+                                    if store.active_voice_channel.get_untracked() == Some(channel_id) {
+                                        store.active_screen_sharers.set(sharers.clone());
+                                        store.channel_screen_sharers.update(|map| {
+                                            if sharers.is_empty() {
+                                                map.remove(&channel_id);
+                                            } else {
+                                                map.insert(channel_id, sharers);
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                            if let Some(me) = store.current_user.get_untracked() {
+                                if let Some(now_server_dt) = chrono::DateTime::from_timestamp_millis(
+                                    js_sys::Date::now() as i64 - api::voice_clock_offset_ms(),
+                                ) {
+                                    store.voice_participants.update(|list| {
+                                        if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                            p.joined_at = now_server_dt;
+                                        }
+                                    });
+                                    store.voice_channel_participants.update(|map| {
+                                        if let Some(list) = map.get_mut(&channel_id) {
+                                            if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
+                                                p.joined_at = now_server_dt;
+                                            }
                                         }
                                     });
                                 }
                             }
-                        });
-                        if let Some(me) = store.current_user.get_untracked() {
-                            if let Some(now_server_dt) = chrono::DateTime::from_timestamp_millis(
-                                js_sys::Date::now() as i64 - api::voice_clock_offset_ms(),
-                            ) {
-                                store.voice_participants.update(|list| {
-                                    if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                                        p.joined_at = now_server_dt;
-                                    }
-                                });
-                                store.voice_channel_participants.update(|map| {
-                                    if let Some(list) = map.get_mut(&channel_id) {
+                            let prefs: AudioPrefsState =
+                                serde_json::from_str(&voice_bridge::getAudioPrefs()).unwrap_or_default();
+                            if prefs.ptt_enabled {
+                                store.voice_muted.set(true);
+                                if let Some(me) = store.current_user.get_untracked() {
+                                    store.voice_participants.update(|list| {
                                         if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                                            p.joined_at = now_server_dt;
+                                            p.is_muted = true;
                                         }
-                                    }
-                                });
+                                    });
+                                }
+                                let _ = api::update_voice_state(
+                                    channel_id,
+                                    UpdateVoiceStateRequest {
+                                        is_muted: Some(true),
+                                        is_deafened: None,
+                                        is_speaking: None,
+                                    },
+                                )
+                                .await;
                             }
+                            return;
                         }
-                        let prefs: AudioPrefsState =
-                            serde_json::from_str(&voice_bridge::getAudioPrefs()).unwrap_or_default();
-                        if prefs.ptt_enabled {
-                            store.voice_muted.set(true);
-                            if let Some(me) = store.current_user.get_untracked() {
-                                store.voice_participants.update(|list| {
-                                    if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                                        p.is_muted = true;
-                                    }
-                                });
+                        Err(e) => {
+                            if attempt < 2 {
+                                store.voice_status.set("Sağlayıcı değiştiriliyor...".into());
+                                let _ = api::report_voice_provider_failure(
+                                    voices_shared::ReportVoiceProviderFailureRequest {
+                                        failed_provider: res.provider.clone(),
+                                        channel_id: Some(channel_id),
+                                        conversation_id: None,
+                                        reason: Some(format!("{:?}", e)),
+                                    },
+                                )
+                                .await;
+                                continue;
                             }
-                            let _ = api::update_voice_state(
-                                channel_id,
-                                UpdateVoiceStateRequest {
-                                    is_muted: Some(true),
-                                    is_deafened: None,
-                                    is_speaking: None,
-                                },
-                            )
-                            .await;
-                        }
-                    }
-                    Err(e) => {
-                        let msg = format!("Ses bağlantısı başarısız: {:?}", e);
-                        store.voice_status.set("Hata".into());
-                        if let Some(err_sig) = error_signal {
-                            err_sig.set(Some(msg));
+                            let msg = format!("Ses bağlantısı başarısız: {:?}", e);
+                            store.voice_status.set("Hata".into());
+                            if let Some(err_sig) = error_signal {
+                                err_sig.set(Some(msg));
+                            }
+                            return;
                         }
                     }
                 }
-            }
-            Err(e) => {
-                store.voice_status.set("Bağlı değil".into());
-                if let Some(err_sig) = error_signal {
-                    err_sig.set(Some(e));
+                Err(e) => {
+                    store.voice_status.set("Bağlı değil".into());
+                    if let Some(err_sig) = error_signal {
+                        err_sig.set(Some(e));
+                    }
+                    return;
                 }
             }
         }
@@ -1105,74 +1293,6 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
     );
     cb.forget();
 
-    let join = move |_| {
-        join_voice_channel(store, channel_id, Some(error));
-    };
-
-    let leave = move |_| {
-        leave_voice_channel(store, channel_id);
-    };
-
-    let toggle_mute = move |_| {
-        if store.voice_deafened.get_untracked() {
-            return;
-        }
-        let next = !store.voice_muted.get();
-        store.voice_muted.set(next);
-        if let Some(me) = store.current_user.get_untracked() {
-            store.voice_participants.update(|list| {
-                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                    p.is_muted = next;
-                }
-            });
-        }
-        spawn_local(async move {
-            let _ = voice_bridge::setMuted(next).await;
-            let _ = api::update_voice_state(
-                channel_id,
-                UpdateVoiceStateRequest {
-                    is_muted: Some(next),
-                    is_deafened: None,
-                    is_speaking: None,
-                },
-            )
-            .await;
-        });
-    };
-
-    let toggle_deafen = move |_| {
-        let next = !store.voice_deafened.get();
-        store.voice_deafened.set(next);
-        voice_bridge::setDeafened(next);
-        if next && !store.voice_muted.get_untracked() {
-            store.voice_muted.set(true);
-            spawn_local(async move {
-                let _ = voice_bridge::setMuted(true).await;
-            });
-        }
-        if let Some(me) = store.current_user.get_untracked() {
-            store.voice_participants.update(|list| {
-                if let Some(p) = list.iter_mut().find(|x| x.user.id == me.id) {
-                    p.is_deafened = next;
-                    if next {
-                        p.is_muted = true;
-                    }
-                }
-            });
-        }
-        spawn_local(async move {
-            let _ = api::update_voice_state(
-                channel_id,
-                UpdateVoiceStateRequest {
-                    is_muted: if next { Some(true) } else { None },
-                    is_deafened: Some(next),
-                    is_speaking: None,
-                },
-            )
-            .await;
-        });
-    };
-
     view! {
         <div class="center-header">
             <div style="display:flex; align-items:center; gap:10px;">
@@ -1207,49 +1327,6 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
         <div class="center-body">
             {move || error.get().map(|e| view! { <div class="error-banner">{e}</div> })}
 
-            <div class="card" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-                <div>
-                    <strong>"Sesli Sohbet"</strong>
-                    <div style="font-size:12px; color:var(--text-secondary);">
-                        {move || format!("Durum: {}", store.voice_status.get())}
-                    </div>
-                </div>
-                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                    {move || if store.active_voice_channel.get() == Some(channel_id) {
-                        view! {
-                            <>
-                                <button class="btn btn-surface btn-sm" on:click=toggle_mute>
-                                    {move || if store.voice_muted.get() { "Mikrofonu Aç" } else { "Sustur" }}
-                                </button>
-                                <button class="btn btn-surface btn-sm" on:click=toggle_deafen>
-                                    {move || if store.voice_deafened.get() { "Sesi Aç" } else { "Sağırlaştır" }}
-                                </button>
-                                {move || if store.screen_sharing_active.get() {
-                                    view! {
-                                        <button class="btn btn-danger btn-sm" on:click=move |_| stop_screen_share(store, Some(channel_id), None)>
-                                            "Paylaşımı Durdur"
-                                        </button>
-                                    }.into_any()
-                                } else {
-                                    view! {
-                                        <button
-                                            class="btn btn-primary btn-sm"
-                                            title="Ekran Paylaş (720p · 30 FPS · Sadece Görüntü)"
-                                            on:click=move |_| store.screen_share_modal.set(Some((Some(channel_id), None)))
-                                        >"Ekran Paylaş"</button>
-                                    }.into_any()
-                                }}
-                                <button class="btn btn-danger btn-sm" on:click=leave>"Bağlantıyı Kes"</button>
-                            </>
-                        }.into_any()
-                    } else {
-                        view! {
-                            <button class="btn btn-primary" on:click=join>"Sese Katıl"</button>
-                        }.into_any()
-                    }}
-                </div>
-            </div>
-
             {move || {
                 let sharers = store.active_screen_sharers.get();
                 let is_sharing = store.screen_sharing_active.get();
@@ -1281,20 +1358,90 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                             <div style="display:flex; align-items:center; gap:8px;">
                                 <strong>"Ekran Paylaşımı"</strong>
                                 <span style="font-size:11px; color:var(--text-secondary); background:var(--bg-elevated, rgba(255,255,255,0.06)); padding:2px 7px; border-radius:4px;">
-                                    "720p · 30 FPS · Sadece Görüntü"
+                                    {if is_sharing && store.screen_share_audio.get() {
+                                        if store.screen_share_mode.get() == "game" {
+                                            "720p · 30 FPS · Uygulama Sesi"
+                                        } else {
+                                            "720p · 30 FPS · Yankısız Ses"
+                                        }
+                                    } else {
+                                        "720p · 30 FPS"
+                                    }}
                                 </span>
                             </div>
-                            {(watching.is_some() || is_sharing).then(|| view! {
-                                <div style="display:flex; gap:6px;">
-                                    <button class="btn btn-surface btn-sm" on:click=move |_| voice_bridge::screenToggleFullscreen("voices-screen-player")>
-                                        "Tam Ekran"
-                                    </button>
-                                    {watching.is_some().then(|| view! {
-                                        <button class="btn btn-surface btn-sm" on:click=move |_| store.watching_screen_user.set(None)>
-                                            "İzlemeyi Durdur"
+                            {(watching.is_some() || is_sharing).then(|| {
+                                let stream_vol = RwSignal::new(voice_bridge::screenGetStreamVolume().round() as i32);
+                                let last_nonzero_vol = RwSignal::new(
+                                    if stream_vol.get_untracked() > 0 { stream_vol.get_untracked() } else { 100 }
+                                );
+                                view! {
+                                    <div style="display:flex; align-items:center; gap:8px;">
+                                        {watching.is_some().then(|| view! {
+                                            <div
+                                                style="display:flex; align-items:center; gap:6px; background:var(--bg-elevated, rgba(255,255,255,0.05)); padding:3px 8px; border-radius:6px; border:1px solid var(--border);"
+                                                title="Yayın Ses Seviyesi"
+                                            >
+                                                <button
+                                                    type="button"
+                                                    style="background:none; border:none; padding:0; display:inline-flex; color:var(--text-secondary); cursor:pointer;"
+                                                    title=move || if stream_vol.get() == 0 { "Yayın Sesini Aç" } else { "Yayın Sesini Kapat" }
+                                                    on:click=move |_| {
+                                                        let cur = stream_vol.get_untracked();
+                                                        let next = if cur > 0 {
+                                                            last_nonzero_vol.set(cur);
+                                                            0
+                                                        } else {
+                                                            last_nonzero_vol.get_untracked().max(25)
+                                                        };
+                                                        stream_vol.set(next);
+                                                        voice_bridge::screenSetStreamVolume(next as f64);
+                                                    }
+                                                >
+                                                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                                                        <path d="M2 6h3l4-3v10L5 10H2z"/>
+                                                        {move || if stream_vol.get() == 0 {
+                                                            view! {
+                                                                <line x1="11.5" y1="5.5" x2="14.5" y2="10.5"/>
+                                                                <line x1="14.5" y1="5.5" x2="11.5" y2="10.5"/>
+                                                            }.into_any()
+                                                        } else {
+                                                            view! { <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/> }.into_any()
+                                                        }}
+                                                    </svg>
+                                                </button>
+                                                <input
+                                                    type="range"
+                                                    min="0"
+                                                    max="100"
+                                                    step="5"
+                                                    prop:value=move || stream_vol.get().to_string()
+                                                    style="width:76px; accent-color:var(--accent); cursor:pointer;"
+                                                    on:input=move |ev| {
+                                                        if let Ok(v) = event_target_value(&ev).parse::<i32>() {
+                                                            let clamped = v.clamp(0, 100);
+                                                            if clamped > 0 {
+                                                                last_nonzero_vol.set(clamped);
+                                                            }
+                                                            stream_vol.set(clamped);
+                                                            voice_bridge::screenSetStreamVolume(clamped as f64);
+                                                        }
+                                                    }
+                                                />
+                                                <span style="font-size:11px; color:var(--text-secondary); min-width:30px; text-align:right;">
+                                                    {move || format!("{}%", stream_vol.get())}
+                                                </span>
+                                            </div>
+                                        })}
+                                        <button class="btn btn-surface btn-sm" on:click=move |_| voice_bridge::screenToggleFullscreen("voices-screen-player")>
+                                            "Tam Ekran"
                                         </button>
-                                    })}
-                                </div>
+                                        {watching.is_some().then(|| view! {
+                                            <button class="btn btn-surface btn-sm" on:click=move |_| stop_watching_screen_share(store, Some(channel_id), None)>
+                                                "İzlemeyi Durdur"
+                                            </button>
+                                        })}
+                                    </div>
+                                }
                             })}
                         </div>
 
@@ -1316,7 +1463,7 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                                 view! { <span style="font-size:11.5px; color:var(--success);">"Paylaşıyorsun"</span> }.into_any()
                                             } else if is_watching_this {
                                                 view! {
-                                                    <button class="btn btn-surface btn-sm" on:click=move |_| store.watching_screen_user.set(None)>"İzlemeyi Bırak"</button>
+                                                    <button class="btn btn-surface btn-sm" on:click=move |_| stop_watching_screen_share(store, Some(channel_id), None)>"İzlemeyi Bırak"</button>
                                                 }.into_any()
                                             } else {
                                                 view! {
@@ -1334,6 +1481,40 @@ pub fn VoiceChannelView(store: AppStore, group_id: Uuid, channel_id: Uuid) -> im
                                 id="voices-screen-player"
                                 style="width:100%; aspect-ratio:16/9; max-height:440px; background:#0b0d12; border-radius:8px; overflow:hidden; border:1px solid var(--border);"
                             ></div>
+                        })}
+                        {(watching.is_some() || is_sharing).then(|| {
+                            let active_sharer_id = watching.or(if is_sharing { me_id } else { None });
+                            let viewers = active_sharer_id
+                                .and_then(|sid| store.screen_viewers.get().get(&sid).cloned())
+                                .unwrap_or_default();
+                            view! {
+                                <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:10px; padding-top:8px; border-top:1px solid var(--border); font-size:12px;">
+                                    <span style="color:var(--text-secondary); font-weight:600;">
+                                        {format!("İzleyenler ({}):", viewers.len())}
+                                    </span>
+                                    {if viewers.is_empty() {
+                                        view! {
+                                            <span style="color:var(--text-muted);">"Henüz izleyen yok"</span>
+                                        }.into_any()
+                                    } else {
+                                        viewers.into_iter().map(|v| {
+                                            let init = v.display_name.chars().next().unwrap_or('U').to_uppercase().to_string();
+                                            let av = v.avatar_url.map(|u| api::resolve_media_url(&u));
+                                            view! {
+                                                <span style="display:inline-flex; align-items:center; gap:5px; padding:2px 8px 2px 4px; border-radius:999px; background:var(--bg-elevated, rgba(255,255,255,0.06)); border:1px solid var(--border);">
+                                                    <span class="avatar xs" style="width:18px; height:18px; font-size:10px;">
+                                                        {match av {
+                                                            Some(src) => view! { <img src=src alt="Avatar" /> }.into_any(),
+                                                            None => view! { <span>{init}</span> }.into_any(),
+                                                        }}
+                                                    </span>
+                                                    <span>{v.display_name}</span>
+                                                </span>
+                                            }
+                                        }).collect_view().into_any()
+                                    }}
+                                </div>
+                            }
                         })}
                     </div>
                 }.into_any()

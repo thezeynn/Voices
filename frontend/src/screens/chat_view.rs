@@ -533,7 +533,28 @@ pub fn ChatView(
 
     view! {
         <div class="center-header">
-            <div style="min-width:0; display:flex; align-items:baseline; gap:10px;">
+            <div
+                style=if conversation_id.is_some() {
+                    "min-width:0; display:flex; align-items:baseline; gap:10px; cursor:pointer;"
+                } else {
+                    "min-width:0; display:flex; align-items:baseline; gap:10px;"
+                }
+                title=if conversation_id.is_some() { "Profili görüntüle" } else { "" }
+                on:click=move |_| {
+                    let Some(cid) = conversation_id else { return };
+                    let peer = store.conversations.get_untracked().into_iter().find_map(|c| {
+                        if c.id == cid {
+                            Some(c.peer)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(u) = peer {
+                        mention_profile_status.set(None);
+                        mention_profile_target.set(Some(u));
+                    }
+                }
+            >
                 <strong>{move || title.get()}</strong>
                 <span style="font-size:12.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{move || subtitle.get()}</span>
             </div>
@@ -686,6 +707,8 @@ pub fn ChatView(
                                         .unwrap_or_else(|| ("Mesaj".to_string(), "Yanıtlanan mesaj".to_string()))
                                 });
 
+                                let sender_avatar_click = msg.sender.clone();
+                                let sender_name_click = msg.sender.clone();
                                 view! {
                                     {date_header.map(|d| view! {
                                         <div class="date-divider">
@@ -695,7 +718,15 @@ pub fn ChatView(
                                         </div>
                                     })}
                                     <div class=row_class>
-                                        <div class="avatar">
+                                        <div
+                                            class="avatar"
+                                            style="cursor:pointer;"
+                                            title="Profili görüntüle"
+                                            on:click=move |_| {
+                                                mention_profile_status.set(None);
+                                                mention_profile_target.set(Some(sender_avatar_click.clone()));
+                                            }
+                                        >
                                             {move || {
                                                 let url_opt = if is_mine {
                                                     my_avatar_memo.get().or_else(|| fallback_avatar.clone())
@@ -718,7 +749,15 @@ pub fn ChatView(
                                                 </div>
                                             })}
                                             <div class="message-meta">
-                                                <span class="message-author">{msg.sender.display_name}</span>
+                                                <span
+                                                    class="message-author"
+                                                    style="cursor:pointer;"
+                                                    title="Profili görüntüle"
+                                                    on:click=move |_| {
+                                                        mention_profile_status.set(None);
+                                                        mention_profile_target.set(Some(sender_name_click.clone()));
+                                                    }
+                                                >{msg.sender.display_name}</span>
                                                 <span class="message-time">{time_str}</span>
                                                 {msg.edited_at.map(|_| view! { <span class="message-time">"(düzenlendi)"</span> })}
                                             </div>

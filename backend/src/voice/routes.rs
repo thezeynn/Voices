@@ -15,4 +15,5 @@ pub fn router() -> Router<AppState> {
         )
         .route("/dm/{conversation_id}/join", post(handlers::join_dm_call))
         .route("/dm/{conversation_id}/leave", post(handlers::leave_dm_call))
+        .route("/provider-failed", post(handlers::report_provider_failure))
 }

@@ -628,11 +628,16 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 }
             });
             if store.active_voice_channel.get_untracked() == Some(channel_id) {
+                let mut newly_joined = false;
                 store.voice_participants.update(|p| {
                     if !p.iter().any(|x| x.user.id == participant.user.id) {
-                        p.push(participant);
+                        p.push(participant.clone());
+                        newly_joined = true;
                     }
                 });
+                if newly_joined && Some(participant.user.id) != me_id {
+                    crate::voice_bridge::playJoin();
+                }
             }
         }
         WsEvent::VoiceUserLeft {
@@ -734,6 +739,17 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
             crate::voice_bridge::requestAttention();
             store.incoming_poke.set(Some((from_user, message)));
         }
+        WsEvent::VoiceProviderChanged {
+            channel_id,
+            conversation_id,
+            ..
+        } => {
+            crate::screens::groups_screens::migrate_active_voice(
+                store,
+                channel_id,
+                conversation_id,
+            );
+        }
         WsEvent::ScreenShareStarted {
             channel_id,
             conversation_id,
@@ -786,6 +802,29 @@ fn handle_ws_event(store: AppStore, event: WsEvent) {
                 if store.watching_screen_user.get_untracked() == Some(user_id) {
                     store.watching_screen_user.set(None);
                 }
+            }
+            store.screen_viewers.update(|map| {
+                map.remove(&user_id);
+            });
+        }
+        WsEvent::ScreenShareViewers {
+            channel_id,
+            conversation_id,
+            target_user_id,
+            viewers,
+        } => {
+            let in_scope = (channel_id.is_some()
+                && store.active_voice_channel.get_untracked() == channel_id)
+                || (conversation_id.is_some()
+                    && store.active_dm_call.get_untracked() == conversation_id);
+            if in_scope {
+                store.screen_viewers.update(|map| {
+                    if viewers.is_empty() {
+                        map.remove(&target_user_id);
+                    } else {
+                        map.insert(target_user_id, viewers);
+                    }
+                });
             }
         }
         _ => {}

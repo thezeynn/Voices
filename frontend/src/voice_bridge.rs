@@ -15,6 +15,9 @@ extern "C" {
     pub fn requestAttention();
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
+    pub fn playJoin();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
     pub fn playMention();
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesAudioFX"])]
@@ -123,6 +126,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
     pub fn setConnectionQualityListener(on_quality: &js_sys::Function);
 
+    #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"])]
+    pub fn setDisconnectListener(on_disconnect: &js_sys::Function);
+
     #[wasm_bindgen(js_namespace = ["window", "VoicesVoice"], catch)]
     pub async fn startMicTest(on_level: &js_sys::Function) -> Result<JsValue, JsValue>;
 
@@ -141,6 +147,7 @@ extern "C" {
         token: &str,
         source_id: &str,
         mode: &str,
+        share_audio: bool,
         on_remote_change: &js_sys::Function,
         on_local_stopped: &js_sys::Function,
     ) -> Result<JsValue, JsValue>;
@@ -151,6 +158,7 @@ extern "C" {
         channel_name: &str,
         user_id: &str,
         token: &str,
+        target_user_id: &str,
         on_remote_change: &js_sys::Function,
     ) -> Result<JsValue, JsValue>;
 
@@ -168,11 +176,23 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = stopShare, catch)]
     pub async fn screenStopShare() -> Result<(), JsValue>;
 
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = stopWatching)]
+    pub fn screenStopWatching();
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = setStreamVolume)]
+    pub fn screenSetStreamVolume(volume_pct: f64);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = getStreamVolume)]
+    pub fn screenGetStreamVolume() -> f64;
+
     #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = playRemoteVideo)]
     pub fn screenPlayRemoteVideo(uid: &str, container_id: &str) -> bool;
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = playLocalPreview)]
     pub fn screenPlayLocalPreview(container_id: &str) -> bool;
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = playHoverPreview)]
+    pub fn screenPlayHoverPreview(uid: &str, is_self: bool, container_id: &str) -> bool;
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = hasRemoteVideo)]
     pub fn screenHasRemoteVideo(uid: &str) -> bool;
@@ -182,4 +202,14 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VoicesScreenShare"], js_name = leave, catch)]
     pub async fn screenLeave() -> Result<(), JsValue>;
+
+    // In-game Voice Overlay bridge
+    #[wasm_bindgen(js_namespace = ["window", "VoicesOverlay"], js_name = update)]
+    pub fn overlayUpdate(active: bool, participants_json: &str);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesOverlay"], js_name = listen)]
+    pub fn overlayListen(on_update: &js_sys::Function);
+
+    #[wasm_bindgen(js_namespace = ["window", "VoicesOverlay"], js_name = getInitial, catch)]
+    pub async fn overlayGetInitial() -> Result<JsValue, JsValue>;
 }

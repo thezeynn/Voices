@@ -220,6 +220,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
         }
         state.screen_sharers.retain(|_, list| !list.is_empty());
         for scope_id in stopped_scopes {
+            state.screen_viewers.remove(&(scope_id, user_id));
             broadcast_screenshare_event(
                 &state,
                 Some(scope_id),
@@ -231,6 +232,21 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Uuid, userna
                 },
             )
             .await;
+        }
+
+        // Remove disconnecting user from any streams they were watching
+        let mut updated_viewer_streams = Vec::new();
+        for mut entry in state.screen_viewers.iter_mut() {
+            let before = entry.value().len();
+            entry.value_mut().retain(|&vid| vid != user_id);
+            if entry.value().len() != before {
+                updated_viewer_streams.push(*entry.key());
+            }
+        }
+        state.screen_viewers.retain(|_, list| !list.is_empty());
+        for (scope_id, target_uid) in updated_viewer_streams {
+            broadcast_screen_viewers(&state, Some(scope_id), Some(scope_id), scope_id, target_uid)
+                .await;
         }
     }
 }
@@ -384,6 +400,7 @@ async fn handle_client_event(state: &AppState, user_id: Uuid, username: &str, ev
                 entry.retain(|(uid, _)| *uid != user_id);
             }
             state.screen_sharers.retain(|_, list| !list.is_empty());
+            state.screen_viewers.remove(&(scope_id, user_id));
             broadcast_screenshare_event(
                 state,
                 channel_id,
@@ -396,8 +413,93 @@ async fn handle_client_event(state: &AppState, user_id: Uuid, username: &str, ev
             )
             .await;
         }
+        WsEvent::ScreenShareWatch {
+            channel_id,
+            conversation_id,
+            target_user_id,
+        } => {
+            let Some(scope_id) = channel_id.or(conversation_id) else {
+                return;
+            };
+            let mut prev_targets = Vec::new();
+            for mut entry in state.screen_viewers.iter_mut() {
+                let (s_id, t_id) = *entry.key();
+                if s_id == scope_id && t_id != target_user_id {
+                    let before = entry.value().len();
+                    entry.value_mut().retain(|&vid| vid != user_id);
+                    if entry.value().len() != before {
+                        prev_targets.push(t_id);
+                    }
+                }
+            }
+            {
+                let mut entry = state.screen_viewers.entry((scope_id, target_user_id)).or_default();
+                if !entry.contains(&user_id) {
+                    entry.push(user_id);
+                }
+            }
+            state.screen_viewers.retain(|_, list| !list.is_empty());
+            for prev_t in prev_targets {
+                broadcast_screen_viewers(state, channel_id, conversation_id, scope_id, prev_t)
+                    .await;
+            }
+            broadcast_screen_viewers(state, channel_id, conversation_id, scope_id, target_user_id)
+                .await;
+        }
+        WsEvent::ScreenShareUnwatch {
+            channel_id,
+            conversation_id,
+            target_user_id,
+        } => {
+            let Some(scope_id) = channel_id.or(conversation_id) else {
+                return;
+            };
+            let mut changed = false;
+            if let Some(mut entry) = state.screen_viewers.get_mut(&(scope_id, target_user_id)) {
+                let before = entry.len();
+                entry.retain(|&vid| vid != user_id);
+                changed = entry.len() != before;
+            }
+            state.screen_viewers.retain(|_, list| !list.is_empty());
+            if changed {
+                broadcast_screen_viewers(state, channel_id, conversation_id, scope_id, target_user_id)
+                    .await;
+            }
+        }
         _ => {}
     }
+}
+
+async fn broadcast_screen_viewers(
+    state: &AppState,
+    channel_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+    scope_id: Uuid,
+    target_user_id: Uuid,
+) {
+    let viewer_ids: Vec<Uuid> = state
+        .screen_viewers
+        .get(&(scope_id, target_user_id))
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    let mut viewers = Vec::with_capacity(viewer_ids.len());
+    for vid in viewer_ids {
+        if let Ok(u) = crate::users::repositories::get_user_summary(&state.db, vid, false).await {
+            viewers.push(u);
+        }
+    }
+    broadcast_screenshare_event(
+        state,
+        channel_id,
+        conversation_id,
+        &WsEvent::ScreenShareViewers {
+            channel_id,
+            conversation_id,
+            target_user_id,
+            viewers,
+        },
+    )
+    .await;
 }
 
 async fn broadcast_screenshare_event(

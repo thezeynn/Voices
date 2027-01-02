@@ -2,7 +2,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use uuid::Uuid;
-use voices_shared::{JoinVoiceResponse, UpdateVoiceStateRequest, VoiceParticipantDto};
+use voices_shared::{
+    JoinVoiceResponse, ReportVoiceProviderFailureRequest, ReportVoiceProviderFailureResponse,
+    UpdateVoiceStateRequest, VoiceParticipantDto,
+};
 
 use crate::error::AppResult;
 use crate::middleware::AuthUser;
@@ -62,4 +65,13 @@ pub async fn leave_dm_call(
 ) -> AppResult<StatusCode> {
     services::leave_dm_call(&state, auth.user_id, conversation_id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn report_provider_failure(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ReportVoiceProviderFailureRequest>,
+) -> AppResult<Json<ReportVoiceProviderFailureResponse>> {
+    let res = services::report_provider_failure(&state, auth.user_id, req).await?;
+    Ok(Json(res))
 }

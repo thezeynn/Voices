@@ -4,7 +4,20 @@ window.VoicesScreenShare = (function () {
     let joinedChannel = null;
     let joinedAppId = null;
     let localTrack = null;
+    let localAudioTrack = null;
+    let loopbackAudioCtx = null;
+    let loopbackWorkletNode = null;
     const remoteTracks = new Map();
+    const remoteAudioTracks = new Map();
+    let activeWatchingUid = null;
+    let streamVolume = (() => {
+        try {
+            const v = Number(localStorage.getItem("voices_stream_volume"));
+            return Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 100;
+        } catch (_) {
+            return 100;
+        }
+    })();
     let remoteChangeCb = null;
     let localStoppedCb = null;
     let connectPromise = null;
@@ -57,25 +70,45 @@ window.VoicesScreenShare = (function () {
         if (!client) {
             client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
             client.on("user-published", async (user, mediaType) => {
-                // Video-only: ignore audio tracks completely
-                if (mediaType !== "video") return;
-                try {
-                    await client.subscribe(user, "video");
-                    const uid = String(user.uid);
-                    if (user.videoTrack) {
-                        remoteTracks.set(uid, user.videoTrack);
-                        if (typeof remoteChangeCb === "function") {
-                            remoteChangeCb(uid, true);
+                const uid = String(user.uid);
+                if (mediaType === "video") {
+                    try {
+                        await client.subscribe(user, "video");
+                        if (user.videoTrack) {
+                            remoteTracks.set(uid, user.videoTrack);
+                            if (typeof remoteChangeCb === "function") {
+                                remoteChangeCb(uid, true);
+                            }
                         }
-                    }
-                } catch (_) {}
+                    } catch (_) {}
+                } else if (mediaType === "audio") {
+                    try {
+                        await client.subscribe(user, "audio");
+                        if (user.audioTrack) {
+                            remoteAudioTracks.set(uid, user.audioTrack);
+                            if (activeWatchingUid === uid) {
+                                try {
+                                    user.audioTrack.setVolume(streamVolume);
+                                    user.audioTrack.play();
+                                } catch (_) {}
+                            }
+                        }
+                    } catch (_) {}
+                }
             });
             client.on("user-unpublished", (user, mediaType) => {
-                if (mediaType !== "video") return;
                 const uid = String(user.uid);
-                remoteTracks.delete(uid);
-                if (typeof remoteChangeCb === "function") {
-                    remoteChangeCb(uid, false);
+                if (mediaType === "video") {
+                    remoteTracks.delete(uid);
+                    if (typeof remoteChangeCb === "function") {
+                        remoteChangeCb(uid, false);
+                    }
+                } else if (mediaType === "audio") {
+                    const at = remoteAudioTracks.get(uid);
+                    if (at) {
+                        try { at.stop(); } catch (_) {}
+                        remoteAudioTracks.delete(uid);
+                    }
                 }
             });
             client.on("user-left", (user) => {
@@ -85,6 +118,11 @@ window.VoicesScreenShare = (function () {
                     if (typeof remoteChangeCb === "function") {
                         remoteChangeCb(uid, false);
                     }
+                }
+                const at = remoteAudioTracks.get(uid);
+                if (at) {
+                    try { at.stop(); } catch (_) {}
+                    remoteAudioTracks.delete(uid);
                 }
             });
         }
@@ -129,24 +167,136 @@ window.VoicesScreenShare = (function () {
         try {
             if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
                 await tauriInvoke("stop_native_capture").catch(() => {});
+                await tauriInvoke("stop_audio_loopback").catch(() => {});
             }
         } catch (_) {}
+        if (loopbackWorkletNode) {
+            try { loopbackWorkletNode.disconnect(); } catch (_) {}
+            loopbackWorkletNode = null;
+        }
+        if (loopbackAudioCtx) {
+            try { await loopbackAudioCtx.close(); } catch (_) {}
+            loopbackAudioCtx = null;
+        }
         if (nativeStream) {
             try { nativeStream.getTracks().forEach((tr) => tr.stop()); } catch (_) {}
             nativeStream = null;
         }
         nativeCanvas = null;
+        const toUnpublish = [];
         const t = localTrack;
         localTrack = null;
-        if (t) {
+        if (t) toUnpublish.push(t);
+        const at = localAudioTrack;
+        localAudioTrack = null;
+        if (at) toUnpublish.push(at);
+        if (toUnpublish.length > 0) {
             try {
                 if (client && joinedChannel) {
-                    await client.unpublish([t]);
+                    await client.unpublish(toUnpublish);
                 }
             } catch (_) {}
-            try { t.stop(); } catch (_) {}
-            try { t.close(); } catch (_) {}
+            for (const tr of toUnpublish) {
+                try { tr.stop(); } catch (_) {}
+                try { tr.close(); } catch (_) {}
+            }
         }
+    }
+
+    async function setupLoopbackAudioTrack(AgoraRTC, sourceId) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC || !AC.prototype) throw new Error("AudioContext desteklenmiyor");
+        const ctx = new AC({ sampleRate: 48000 });
+        if (ctx.state === "suspended") {
+            await ctx.resume().catch(() => {});
+        }
+        const processorCode = `
+            class VoicesPcmProcessor extends AudioWorkletProcessor {
+                constructor() {
+                    super();
+                    this.cap = 48000 * 2; // 1s stereo ring buffer
+                    this.buf = new Float32Array(this.cap);
+                    this.writeIdx = 0;
+                    this.readIdx = 0;
+                    this.avail = 0;
+                    this.port.onmessage = (e) => {
+                        const f = new Float32Array(e.data);
+                        for (let i = 0; i < f.length; i++) {
+                            this.buf[this.writeIdx] = f[i];
+                            this.writeIdx = (this.writeIdx + 1) % this.cap;
+                        }
+                        this.avail = Math.min(this.avail + f.length, this.cap);
+                        // Keep latency bounded under ~120ms (48000 * 0.12 * 2 = 11520 samples)
+                        if (this.avail > 11520) {
+                            const skip = this.avail - 3840;
+                            this.readIdx = (this.readIdx + skip) % this.cap;
+                            this.avail -= skip;
+                        }
+                    };
+                }
+                process(inputs, outputs) {
+                    const out = outputs[0];
+                    if (!out || out.length < 2) return true;
+                    const left = out[0];
+                    const right = out[1];
+                    const frames = left.length;
+                    if (this.avail < frames * 2) {
+                        left.fill(0);
+                        right.fill(0);
+                        return true;
+                    }
+                    for (let i = 0; i < frames; i++) {
+                        left[i] = this.buf[this.readIdx];
+                        this.readIdx = (this.readIdx + 1) % this.cap;
+                        right[i] = this.buf[this.readIdx];
+                        this.readIdx = (this.readIdx + 1) % this.cap;
+                    }
+                    this.avail -= frames * 2;
+                    return true;
+                }
+            }
+            registerProcessor("voices-pcm-processor", VoicesPcmProcessor);
+        `;
+        const blob = new Blob([processorCode], { type: "application/javascript" });
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+            await ctx.audioWorklet.addModule(blobUrl);
+        } finally {
+            URL.revokeObjectURL(blobUrl);
+        }
+        const node = new AudioWorkletNode(ctx, "voices-pcm-processor", {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+        });
+        const dest = ctx.createMediaStreamDestination();
+        node.connect(dest);
+
+        const audioChannel = createTauriChannel((payload) => {
+            try {
+                const bytes = payload instanceof ArrayBuffer
+                    ? payload
+                    : (payload && payload.buffer
+                        ? payload.buffer.slice(payload.byteOffset || 0, (payload.byteOffset || 0) + payload.byteLength)
+                        : payload);
+                if (bytes && bytes.byteLength > 0) {
+                    node.port.postMessage(bytes, [bytes]);
+                }
+            } catch (_) {}
+        });
+
+        await tauriInvoke("start_audio_loopback", {
+            sourceId,
+            onAudio: audioChannel,
+        });
+
+        const mediaAudioTrack = dest.stream.getAudioTracks()[0];
+        if (!mediaAudioTrack) {
+            throw new Error("Ses akışı oluşturulamadı");
+        }
+        loopbackAudioCtx = ctx;
+        loopbackWorkletNode = node;
+        return AgoraRTC.createCustomAudioTrack({ mediaStreamTrack: mediaAudioTrack });
     }
 
     return {
@@ -155,7 +305,7 @@ window.VoicesScreenShare = (function () {
             return JSON.stringify(list || []);
         },
 
-        startNativeShare: async function (appId, channelName, userId, token, sourceId, mode, onRemoteChange, onLocalStopped) {
+        startNativeShare: async function (appId, channelName, userId, token, sourceId, mode, shareAudio, onRemoteChange, onLocalStopped) {
             if (typeof onRemoteChange === "function") {
                 remoteChangeCb = onRemoteChange;
             }
@@ -213,16 +363,59 @@ window.VoicesScreenShare = (function () {
                 optimizationMode: isGame ? "motion" : "detail",
             });
             localTrack = track;
-            await c.publish([track]);
+            const tracksToPublish = [track];
+            if (shareAudio) {
+                try {
+                    const aTrack = await setupLoopbackAudioTrack(AgoraRTC, sourceId);
+                    localAudioTrack = aTrack;
+                    tracksToPublish.push(aTrack);
+                } catch (err) {
+                    console.warn("WASAPI loopback audio unavailable, continuing video-only:", err);
+                }
+            }
+            await c.publish(tracksToPublish);
             return true;
         },
 
-        connectViewer: async function (appId, channelName, userId, token, onRemoteChange) {
+        connectViewer: async function (appId, channelName, userId, token, targetUserId, onRemoteChange) {
             if (typeof onRemoteChange === "function") {
                 remoteChangeCb = onRemoteChange;
             }
+            activeWatchingUid = targetUserId ? String(targetUserId) : null;
             await ensureJoined(appId, channelName, userId, token);
+            remoteAudioTracks.forEach((at, uid) => {
+                if (uid === activeWatchingUid) {
+                    try {
+                        at.setVolume(streamVolume);
+                        at.play();
+                    } catch (_) {}
+                } else {
+                    try { at.stop(); } catch (_) {}
+                }
+            });
             return true;
+        },
+
+        stopWatching: function () {
+            activeWatchingUid = null;
+            remoteAudioTracks.forEach((at) => {
+                try { at.stop(); } catch (_) {}
+            });
+        },
+
+        setStreamVolume: function (volPct) {
+            const v = Number(volPct);
+            streamVolume = Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 100;
+            try {
+                localStorage.setItem("voices_stream_volume", String(streamVolume));
+            } catch (_) {}
+            remoteAudioTracks.forEach((at) => {
+                try { at.setVolume(streamVolume); } catch (_) {}
+            });
+        },
+
+        getStreamVolume: function () {
+            return streamVolume;
         },
 
         startShare: async function (appId, channelName, userId, token, mode, onRemoteChange, onLocalStopped) {
@@ -287,6 +480,33 @@ window.VoicesScreenShare = (function () {
             return true;
         },
 
+        playHoverPreview: function (uid, isSelf, containerId) {
+            const el = clearEl(containerId);
+            if (!el) return false;
+            let mediaTrack = null;
+            if (isSelf && localTrack && typeof localTrack.getMediaStreamTrack === "function") {
+                mediaTrack = localTrack.getMediaStreamTrack();
+            } else {
+                const rt = remoteTracks.get(String(uid));
+                if (rt && typeof rt.getMediaStreamTrack === "function") {
+                    mediaTrack = rt.getMediaStreamTrack();
+                }
+            }
+            if (!mediaTrack) return false;
+            const video = document.createElement("video");
+            video.autoplay = true;
+            video.muted = true;
+            video.playsInline = true;
+            video.style.width = "100%";
+            video.style.height = "100%";
+            video.style.objectFit = "contain";
+            video.style.display = "block";
+            video.srcObject = new MediaStream([mediaTrack]);
+            el.appendChild(video);
+            video.play().catch(() => {});
+            return true;
+        },
+
         hasRemoteVideo: function (uid) {
             return remoteTracks.has(String(uid));
         },
@@ -302,6 +522,11 @@ window.VoicesScreenShare = (function () {
         },
 
         leave: async function () {
+            activeWatchingUid = null;
+            remoteAudioTracks.forEach((at) => {
+                try { at.stop(); } catch (_) {}
+            });
+            remoteAudioTracks.clear();
             await stopShareInternal();
             remoteTracks.clear();
             remoteChangeCb = null;
